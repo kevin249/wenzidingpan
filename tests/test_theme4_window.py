@@ -42,13 +42,14 @@ def test_docked_watchlist_and_theme_roundtrip(tmp_path, monkeypatch):
     )
     snap = Snapshot("mock", quotes, trends={s: trend for s in symbols})
     window.update_snapshot(snap, "")
-    cfg = store.update({"display_theme": "theme4", "tdw_recent_five": True, "grayscale": False})
+    cfg = store.update({"display_theme": "theme4", "tdw_recent_five": True, "grayscale": False,
+                        "theme4_height": 376})
     window.apply_config(cfg)
     window.show()
     try:
         app.processEvents()
         panel = window.docked_book
-        assert panel.height() == panel.preferred_height() == 376
+        assert window.height() == 376 and panel.height() < panel.preferred_height()
         assert window.height() < window.screen().availableGeometry().height()
         assert panel.isVisible() and not window.focus_host.isVisible()
         assert panel.visible_symbols() == symbols[:2] and not panel.expanded
@@ -166,6 +167,62 @@ def test_docked_watchlist_and_theme_roundtrip(tmp_path, monkeypatch):
         assert Store(store.path).update({"display_theme": "theme4"}).theme4_width == 340
     finally:
         window.close()
+        app.processEvents()
+
+
+@pytest.mark.parametrize("count", [3, 4, 5])
+def test_docked_watchlist_fits_or_scrolls_through_last_stock(tmp_path, monkeypatch, count):
+    from stockwidget.ui.docked_book import DockedBook
+
+    app = QApplication.instance() or QApplication([])
+    panel = DockedBook()
+    symbols = [str(600000 + i) for i in range(count)]
+    store = Store(tmp_path / "settings.json")
+    panel.configure(store.update({"display_theme": "theme4", "symbols": symbols}), {})
+    panel.set_snapshot(Snapshot("mock", [Quote(s, s, 100) for s in symbols]))
+    painted = []
+    paint_stock = panel._paint_stock
+
+    def record(painter, symbol, height):
+        painted.append(symbol)
+        paint_stock(painter, symbol, height)
+
+    def scroll(delta):
+        app.sendEvent(panel, QWheelEvent(QPointF(30, 30), QPointF(30, 30), QPoint(),
+                      QPoint(0, delta), Qt.NoButton, Qt.NoModifier, Qt.ScrollUpdate, False))
+
+    def drawn():
+        painted.clear()
+        panel.grab()
+        return painted[:]
+
+    monkeypatch.setattr(panel, "_paint_stock", record)
+    panel.resize(360, panel.preferred_height())
+    panel.show()
+    try:
+        assert drawn() == symbols
+        scroll(-120)
+        assert drawn() == symbols
+
+        panel.resize(360, panel.height() * 2 // count)
+        assert drawn() == symbols[:2]
+        for start in range(1, count - 1):
+            scroll(-120)
+            assert drawn() == symbols[start:start + 2]
+        scroll(-120)
+        assert drawn() == symbols[-2:]
+        QTest.mouseClick(panel, Qt.LeftButton, pos=QPoint(55, panel.height() * 3 // 4))
+        assert panel.expanded == {symbols[-1]}
+        scroll(120)
+        assert drawn() == symbols[-3:-1]
+        scroll(-120)
+
+        panel.resize(360, panel.preferred_height())
+        assert drawn() == symbols
+        assert panel.first == 0
+        assert panel.minimum_height() < panel.preferred_height()
+    finally:
+        panel.close()
         app.processEvents()
 
 
