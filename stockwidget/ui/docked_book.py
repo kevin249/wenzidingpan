@@ -87,7 +87,7 @@ class DockedBook(QWidget):
         wanted = set(config.symbols)
         self.quotes = {key: value for key, value in self.quotes.items() if key in wanted}
         self.expanded.intersection_update(wanted)
-        self.first = min(self.first, max(0, len(config.symbols) - self.page_size()))
+        self.first = min(self.first, self._last_first())
         self.update()
 
     def set_snapshot(self, snapshot):
@@ -96,19 +96,28 @@ class DockedBook(QWidget):
         self.update()
 
     def page_size(self):
-        return min(2, max(1, len(self.config.symbols)))
+        count = max(1, len(self.config.symbols))
+        compact_rows = min(2, max(1, self.height() // MIN_ROW_HEIGHT))
+        return min(count, max(compact_rows, self.height() // self._preferred_row_height()))
+
+    def _last_first(self):
+        return max(0, len(self.config.symbols) - self.page_size())
 
     def percent_spacing(self):
         return (self.config.stock_price_font_size + self.config.chart_label_font_size) / 2 + 6
 
-    def preferred_height(self):
+    def _preferred_row_height(self):
         margin = self._label_margin()
-        row = max(2 * (max(PLOT_MARGIN, margin) + PRICE_BAND_PERCENT * self.percent_spacing()),
-                  margin / HEADER_HEIGHT_FRACTION)
-        return math.ceil(row * self.page_size())
+        return math.ceil(max(
+            2 * (max(PLOT_MARGIN, margin) + PRICE_BAND_PERCENT * self.percent_spacing()),
+            margin / HEADER_HEIGHT_FRACTION,
+        ))
+
+    def preferred_height(self):
+        return self._preferred_row_height() * max(1, len(self.config.symbols))
 
     def minimum_height(self):
-        return MIN_ROW_HEIGHT * self.page_size()
+        return MIN_ROW_HEIGHT * min(2, max(1, len(self.config.symbols)))
 
     def _label_margin(self):
         config = self.config
@@ -116,7 +125,13 @@ class DockedBook(QWidget):
                    config.chart_label_font_size, config.dark_trade_font_size) + 9
 
     def visible_symbols(self):
-        return self.config.symbols[self.first:self.first + self.page_size()]
+        first = min(self.first, self._last_first())
+        return self.config.symbols[first:first + self.page_size()]
+
+    def resizeEvent(self, event):
+        self.first = min(self.first, self._last_first())
+        self._receipts.clear()
+        super().resizeEvent(event)
 
     def showEvent(self, event):
         self._stale_timer.start()
@@ -138,8 +153,9 @@ class DockedBook(QWidget):
     def wheelEvent(self, event):
         delta = event.angleDelta().y() or event.pixelDelta().y()
         if delta:
-            last = max(0, len(self.config.symbols) - self.page_size())
-            self.first = min(last, max(0, self.first + (-1 if delta > 0 else 1)))
+            last = self._last_first()
+            first = min(last, self.first)
+            self.first = min(last, max(0, first + (-1 if delta > 0 else 1)))
             self._receipts.clear()
             self.update()
         event.accept()
