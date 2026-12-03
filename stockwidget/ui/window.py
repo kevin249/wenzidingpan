@@ -751,7 +751,7 @@ class TickerWindow(QWidget):
     def update_depth(self, snapshot: DepthSnapshot) -> None:
         self._depths[snapshot.symbol] = snapshot
         if self._config.display_theme == "theme4":
-            self.docked_book.update()
+            self.docked_book.depth_changed(snapshot.symbol)
             return
         for raw_symbol, row in self._rows.items():
             symbol = classify(raw_symbol)

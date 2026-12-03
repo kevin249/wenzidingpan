@@ -140,13 +140,17 @@ class Marquee(QWidget):
             width += metrics.horizontalAdvance(segment.text)
             width += GAP_PX if segment.starts_quote and index else 8
         self._content_width = width
-        # 内容比窗口窄就没必要滚动
-        if self._content_width <= self.width():
-            self._timer.stop()
-            self._offset = 0.0
-        elif not self._timer.isActive():
-            self._timer.start()
+        self._sync_timer()
         self.update()
+
+    def _sync_timer(self) -> None:
+        if self._content_width <= self.width():
+            self._offset = 0.0
+        if self._content_width > self.width() and self.isVisible() and not self._paused:
+            if not self._timer.isActive():
+                self._timer.start()
+        else:
+            self._timer.stop()
 
     # ------------------------------------------------------------ 动画
 
@@ -158,9 +162,20 @@ class Marquee(QWidget):
 
     def enterEvent(self, event) -> None:  # noqa: N802 - Qt 命名
         self._paused = True
+        self._sync_timer()
 
     def leaveEvent(self, event) -> None:  # noqa: N802 - Qt 命名
         self._paused = False
+        self._sync_timer()
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        super().showEvent(event)
+        self._sync_timer()
+
+    def hideEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        self._timer.stop()
+        self._paused = False
+        super().hideEvent(event)
 
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
         self._measure()

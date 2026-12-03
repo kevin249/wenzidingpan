@@ -429,6 +429,32 @@ def test_quote_row_shows_dark_fund_in_yi(app):
     row.close()
 
 
+def test_marquee_timer_only_runs_while_visible_and_scrolling(app):
+    from stockwidget.providers.base import Quote
+
+    marquee = Marquee()
+    marquee.resize(100, 30)
+    marquee.apply_config(Config())
+    quotes = [Quote("603986", "Stock name long enough to scroll", 100)]
+    marquee.set_quotes(quotes)
+    assert not marquee._timer.isActive()
+
+    marquee.show()
+    try:
+        app.processEvents()
+        assert marquee._timer.isActive()
+        marquee.enterEvent(None)
+        assert not marquee._timer.isActive()
+        marquee.leaveEvent(None)
+        assert marquee._timer.isActive()
+        marquee.hide()
+        assert not marquee._timer.isActive()
+        marquee.set_quotes(quotes)
+        assert not marquee._timer.isActive()
+    finally:
+        marquee.close()
+
+
 def test_marquee_uses_each_text_style_in_single_mode(app):
     from stockwidget.providers.base import Quote
 
