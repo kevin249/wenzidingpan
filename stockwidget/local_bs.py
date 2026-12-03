@@ -1,5 +1,6 @@
 """Notify once for newly confirmed real-time TDW bars on the displayed trading day."""
 
+from bisect import bisect_right
 from datetime import datetime
 
 from .intraday import Trend
@@ -25,17 +26,21 @@ class LocalBsNotifier:
         messages = []
         if not enabled:
             return messages
+        cutoff = now.strftime("%Y-%m-%d %H:%M:%S")
         for quote in quotes:
             trend = trends.get(quote.symbol)
             if quote.error or not trend or trend.stale or trend.trade_date != day:
                 continue
             previous = self._frontiers.get(quote.symbol)
             latest = previous or ""
-            cutoff = now.strftime("%Y-%m-%d %H:%M:%S")
-            for minute in trend.minutes:
+            # Trend timestamps are ordered. Earlier bars have already been checked.
+            start = bisect_right(trend.minutes, previous[11:]) if previous else 0
+            for minute in trend.minutes[start:]:
                 stamp = f"{day} {minute}"
+                if stamp > cutoff:
+                    break
                 point = trend.tdw_points.get(stamp)
-                if point is None or point.provisional or stamp <= latest or stamp > cutoff:
+                if point is None or point.provisional or stamp <= latest:
                     continue
                 latest = stamp
                 if previous and point.events:

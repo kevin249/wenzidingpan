@@ -234,10 +234,14 @@ class Poller(QThread):
             changed = config.symbols
         else:
             if kind == "tdw":
+                previous = self._tdw_cache.get(symbol)
                 if result is None:
-                    previous = self._tdw_cache.get(symbol)
                     if previous and previous.trade_date == datetime.now(SHANGHAI_TZ).date().isoformat():
-                        result = replace(previous, stale=True, error="实时成交明细暂不可用")
+                        result = previous if previous.stale else replace(
+                            previous, stale=True, error="实时成交明细暂不可用"
+                        )
+                if result is previous:
+                    return
                 if result is None:
                     self._tdw_cache.pop(symbol, None)
                     self._display_cache.pop(symbol, None)

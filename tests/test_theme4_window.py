@@ -1,6 +1,7 @@
 """侧栏的盘口价轴、镜像、单股展开和主题隔离。"""
 
 import os
+from dataclasses import replace
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -20,6 +21,63 @@ from stockwidget.providers.base import Quote
 from stockwidget.ui.docked_book import price_ticks, reference_prices, volume_gray
 from stockwidget.ui import tdw_overlay
 from stockwidget.ui.window import TickerWindow
+
+
+def test_theme4_repaints_only_rows_with_visible_changes(tmp_path, monkeypatch):
+    app = QApplication.instance() or QApplication([])
+    symbols = ["sh603986", "600000", "300223", "600519"]
+    store = Store(tmp_path / "settings.json")
+    window = TickerWindow(store.update({"display_theme": "theme4", "symbols": symbols,
+                                       "theme4_height": 230}))
+    panel = window.docked_book
+    quotes = [Quote(symbol, symbol, 100) for symbol in symbols]
+    bars = [Bar("2026-11-20 09:30:00", 100, 101, 100, 101)]
+    initial = Snapshot("mock", quotes, trends={s: Trend(realtime_bars=bars) for s in symbols})
+    window.update_snapshot(initial, "")
+    panel.expanded.add(symbols[0])
+    window.show()
+    try:
+        app.processEvents()
+        assert panel.visible_symbols() == symbols[:2]
+        painted = []
+        original = panel._paint_stock
+
+        def record(painter, symbol, height):
+            painted.append(symbol)
+            original(painter, symbol, height)
+
+        monkeypatch.setattr(panel, "_paint_stock", record)
+        # All trend objects can be fresh wrappers around the same displayed data.
+        snapshot = replace(initial, trends={
+            s: replace(trend, fetched_at=10) for s, trend in initial.trends.items()
+        })
+        window.update_snapshot(snapshot, "")
+        app.processEvents()
+        assert not painted
+
+        snapshot = replace(snapshot, trends={**snapshot.trends, symbols[1]: Trend(realtime_bars=bars * 2)})
+        window.update_snapshot(snapshot, "")
+        app.processEvents()
+        assert not painted
+
+        snapshot = replace(snapshot, trends={**snapshot.trends, symbols[0]: Trend(realtime_bars=bars * 2)})
+        window.update_snapshot(snapshot, "")
+        app.processEvents()
+        assert painted == [symbols[0]]
+
+        painted.clear()
+        window.update_depth(DepthSnapshot("300223"))
+        app.processEvents()
+        assert not painted
+
+        depth = DepthSnapshot("603986", (DepthLevel("ask", 101, 100),), available=True)
+        window.update_depth(depth)
+        app.processEvents()
+        assert painted == [symbols[0]]
+        assert panel._receipts[symbols[0]] == (depth, True)
+    finally:
+        window.close()
+        app.processEvents()
 
 
 def test_docked_watchlist_and_theme_roundtrip(tmp_path, monkeypatch):

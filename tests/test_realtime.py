@@ -91,7 +91,9 @@ def test_tencent_uses_dated_index_and_handles_equal_second_across_two_pages():
     assert feed.fetch(now=at+timedelta(days=1)) is None
 
 
-def test_full_session_loads_opening_pages_reuses_history_and_retries_missing_page():
+def test_full_session_loads_opening_pages_reuses_history_and_retries_missing_page(monkeypatch):
+    from stockwidget import realtime
+
     times = ["09:30:01", "09:45:00", "10:30:00", "11:30:00", "13:00:00", "14:30:00", "15:00:02"]
     at = START.replace(hour=15, minute=1)
     fail_once = {2}
@@ -116,6 +118,17 @@ def test_full_session_loads_opening_pages_reuses_history_and_retries_missing_pag
     session.calls.clear()
     assert feed.fetch(now=at) is trend
     assert [p["p"] for _, p in session.calls if "p" in p] == [6]
+
+    loads = []
+
+    def record(date, trades):
+        bars = second_bars(date, trades)
+        loads.append(len(bars))
+        return bars
+
+    monkeypatch.setattr(realtime, "second_bars", record)
+    assert feed.fetch(now=at + timedelta(days=2)) is trend  # Saturday: same dated session.
+    assert loads == [1]  # Only the complete portion of the last two transaction pages.
 
 
 def test_realtime_formula_uses_one_minute_ohlc_and_revises_forming_minute(monkeypatch):

@@ -59,6 +59,11 @@ def volume_gray(fraction: float, dark_desktop: bool) -> int:
     return round(pale + (deep - pale) * fraction)
 
 
+def _depth_code(symbol):
+    parsed = classify(symbol)
+    return parsed.code if parsed else symbol
+
+
 class DockedBook(QWidget):
     depth_painted = Signal(object, bool)
     resize_preview = Signal(dict)
@@ -91,9 +96,41 @@ class DockedBook(QWidget):
         self.update()
 
     def set_snapshot(self, snapshot):
-        self.quotes = {q.symbol: q for q in snapshot.quotes}
-        self.trends = snapshot.trends
-        self.update()
+        quotes = {q.symbol: q for q in snapshot.quotes}
+        trends = snapshot.trends
+        changed = []
+        for symbol in self.visible_symbols():
+            if quotes.get(symbol) != self.quotes.get(symbol):
+                changed.append(symbol)
+            elif (symbol in self.expanded and self.config.stock_component_visible(symbol, "chart")
+                  and self._chart_changed(self.trends.get(symbol), trends.get(symbol))):
+                changed.append(symbol)
+        self.quotes, self.trends = quotes, trends
+        self._update_rows(changed)
+
+    @staticmethod
+    def _chart_changed(previous, current):
+        if previous is current:
+            return False
+        if previous is None or current is None:
+            return True
+        return (previous.realtime_bars is not current.realtime_bars
+                or previous.tdw_points is not current.tdw_points
+                or previous.average_prices != current.average_prices)
+
+    def depth_changed(self, code):
+        self._update_rows(symbol for symbol in self.visible_symbols() if _depth_code(symbol) == code)
+
+    def _row_rect(self, index, height):
+        return QRectF(0, index * height, self.width(), height)
+
+    def _update_rows(self, symbols):
+        changed = set(symbols)
+        if changed and self.isVisible():
+            height = self._row_height()
+            for index, symbol in enumerate(self.visible_symbols()):
+                if symbol in changed:
+                    self.update(self._row_rect(index, height).toAlignedRect())
 
     def page_size(self):
         count = max(1, len(self.config.symbols))
@@ -167,10 +204,8 @@ class DockedBook(QWidget):
         super().hideEvent(event)
 
     def _expire(self):
-        for snapshot, drawn in self._receipts.values():
-            if drawn and depth_is_stale(snapshot):
-                self.update()
-                break
+        self._update_rows(symbol for symbol, (snapshot, drawn) in self._receipts.items()
+                          if drawn and depth_is_stale(snapshot))
 
     def wheelEvent(self, event):
         delta = event.angleDelta().y() or event.pixelDelta().y()
@@ -340,9 +375,13 @@ class DockedBook(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
         row_height = self._row_height()
+        dirty = event.region()
         for i, symbol in enumerate(self.visible_symbols()):
+            row = self._row_rect(i, row_height)
+            if not dirty.intersects(row.toAlignedRect()):
+                continue
             painter.save()
-            painter.translate(0, i * row_height)
+            painter.translate(0, row.top())
             painter.setClipRect(QRectF(0, 0, self.width(), row_height))
             self._paint_stock(painter, symbol, row_height)
             painter.restore()
@@ -359,8 +398,7 @@ class DockedBook(QWidget):
         margin = self._plot_margin(height)
         quote = self.quotes.get(symbol) or Quote(symbol, symbol)
         price_ink = self._quote_ink(config.stock_price_color, quote.change_percent, ink, "price")
-        parsed = classify(symbol)
-        code = parsed.code if parsed else symbol
+        code = _depth_code(symbol)
         depth = self.depths.get(code)
         stale = depth is not None and depth_is_stale(depth)
         levels = depth.levels if depth and depth.available and not stale else ()

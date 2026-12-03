@@ -73,8 +73,10 @@ def minute_power_on_seconds(bars: list[Bar], points: dict[str, tdw.Point]) -> di
     for index, bar in enumerate(bars):
         point = points.get(bar.time[:16])
         if point is not None:
-            last = index + 1 == len(bars) or bars[index + 1].time[:16] != bar.time[:16]
-            result[bar.time] = replace(point, events=point.events if last else ())
+            if (point.events and index + 1 < len(bars)
+                    and bars[index + 1].time[:16] == bar.time[:16]):
+                point = replace(point, events=())
+            result[bar.time] = point
     return result
 
 
@@ -241,8 +243,12 @@ class RealtimeFeed:
         for source in sources:
             load = self._eastmoney if source == "eastmoney" else self._tencent
             try:
+                # The full-session feed detects rollovers from Tencent's dated
+                # index. After midnight, a frozen last session still uses its tail.
+                expected_day = (self._tx_day if source == "tencent" and self._full_session
+                                else at.date().isoformat())
                 warm = (source != self._provider or not self._bars
-                        or self._bars[-1].time[:10] != at.date().isoformat())
+                        or self._bars[-1].time[:10] != expected_day)
                 bars = load(at, warm)
                 if not warm and (not bars or bars[0].time > self._bars[-1].time):
                     # We missed more than the overlap or only received after-hours records.
