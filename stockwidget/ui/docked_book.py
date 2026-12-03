@@ -22,7 +22,7 @@ from .theme import (
 from .time_axis import SESSION_MINUTES, average_points, trading_minute
 
 
-PLOT_MARGIN = 42  # 为股票标题留白，绘图区关于现价对称
+SINGLE_STOCK_PLOT_MARGIN = 42
 PLOT_EDGE = 4
 CHART_TO_BOOK_WIDTH = 2
 PRICE_AXIS_GUTTER = 7
@@ -106,12 +106,28 @@ class DockedBook(QWidget):
     def percent_spacing(self):
         return (self.config.stock_price_font_size + self.config.chart_label_font_size) / 2 + 6
 
-    def _preferred_row_height(self):
+    def _preferred_plot_margin(self):
         margin = self._label_margin()
+        if len(self.config.symbols) <= 1:
+            return max(SINGLE_STOCK_PLOT_MARGIN, margin)
+        return margin
+
+    def _plot_margin(self, height):
+        return min(self._preferred_plot_margin(), height * HEADER_HEIGHT_FRACTION)
+
+    def _preferred_row_height(self):
+        margin = self._preferred_plot_margin()
         return math.ceil(max(
-            2 * (max(PLOT_MARGIN, margin) + PRICE_BAND_PERCENT * self.percent_spacing()),
-            margin / HEADER_HEIGHT_FRACTION,
+            2 * (margin + PRICE_BAND_PERCENT * self.percent_spacing()),
+            self._label_margin() / HEADER_HEIGHT_FRACTION,
         ))
+
+    def _row_height(self):
+        height = self.height() / self.page_size()
+        # Extra manual height is spare space, not a gap between stocks.
+        if len(self.config.symbols) > 1:
+            return min(height, self._preferred_row_height())
+        return height
 
     def preferred_height(self):
         return self._preferred_row_height() * max(1, len(self.config.symbols))
@@ -214,7 +230,7 @@ class DockedBook(QWidget):
                 self.resize_preview.emit({})
         elif (offset.manhattanLength() < QApplication.startDragDistance()
               and self.rect().contains(event.position().toPoint())):
-            index = int(event.position().y() * self.page_size() / max(1, self.height()))
+            index = int(event.position().y() / max(1, self._row_height()))
             symbols = self.visible_symbols()
             if index < len(symbols) and self.config.stock_component_visible(symbols[index], "chart"):
                 self.expanded.symmetric_difference_update({symbols[index]})
@@ -317,7 +333,7 @@ class DockedBook(QWidget):
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
-        row_height = self.height() / self.page_size()
+        row_height = self._row_height()
         for i, symbol in enumerate(self.visible_symbols()):
             painter.save()
             painter.translate(0, i * row_height)
@@ -334,7 +350,7 @@ class DockedBook(QWidget):
         ink = QColor("#fafafa" if dark else "#171717")
         rule = with_opacity(QColor("#777777"), config.theme4_depth_opacity)
         label_ink = region_text_color(config, ink, "chart")
-        margin = min(max(PLOT_MARGIN, self._label_margin()), height * HEADER_HEIGHT_FRACTION)
+        margin = self._plot_margin(height)
         quote = self.quotes.get(symbol) or Quote(symbol, symbol)
         price_ink = self._quote_ink(config.stock_price_color, quote.change_percent, ink, "price")
         parsed = classify(symbol)

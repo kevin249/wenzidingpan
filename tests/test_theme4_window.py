@@ -61,7 +61,7 @@ def test_docked_watchlist_and_theme_roundtrip(tmp_path, monkeypatch):
         window.update_depth(depth)
         panel.grab()
         assert panel._receipts[symbols[0]] == (depth, True)
-        QTest.mouseClick(panel, Qt.LeftButton, pos=QPoint(55, panel.height() * 3 // 4))
+        QTest.mouseClick(panel, Qt.LeftButton, pos=QPoint(55, int(panel._row_height() * 1.5)))
         assert panel.expanded == {symbols[1]}
         draw, paths, power_draws, candles, axis_labels = [], [], [], [], []
         guide_alphas, tdw_alphas = [], []
@@ -92,7 +92,7 @@ def test_docked_watchlist_and_theme_roundtrip(tmp_path, monkeypatch):
             return draw_panel(p, power, x, *args, **kwargs)
 
         def record_text(p, text, rect, *args, **kwargs):
-            if p.transform().dy() > panel.height() / 2:
+            if p.transform().dy() > panel._row_height():
                 axis_labels.append((text, rect.x(), rect.center().y(), p.transform().dy()))
             return draw_text(p, text, rect, *args, **kwargs)
 
@@ -113,7 +113,11 @@ def test_docked_watchlist_and_theme_roundtrip(tmp_path, monkeypatch):
         assert (afternoon.x - first.x) / (last.x - first.x) == pytest.approx(.5)
         assert (second.x - first.x) / (last.x - first.x) == pytest.approx(.25)
         assert [text for text, *_ in axis_labels] == ["100.00", "101.00", "102.00", "103.00"]
-        assert all(x > last.x and top == panel.height() / 2 + 42 for _, x, _, top in axis_labels)
+        assert all(x > last.x for _, x, _, _ in axis_labels)
+        row_height = panel._row_height()
+        assert [top for _, _, _, top in axis_labels] == pytest.approx(
+            [row_height + panel._plot_margin(row_height)] * len(axis_labels)
+        )
         assert [y for _, _, y, _ in axis_labels] == pytest.approx([point.y for point in (first, second, afternoon, last)])
         [(average, _color, average_width)] = [entry for entry in paths if entry[1] == QColor("#ffff00")]
         assert average_width == cfg.average_line_width
@@ -140,12 +144,12 @@ def test_docked_watchlist_and_theme_roundtrip(tmp_path, monkeypatch):
             assert [trace_ink.alphaF(), avg_ink.alphaF()] == pytest.approx([opacity] * 2, abs=1 / 255)
             assert guide_alphas == pytest.approx([opacity] * 6, abs=1 / 255)
             assert tdw_alphas == pytest.approx([alpha * opacity for alpha in base_tdw_alphas], abs=1 / 255)
-        QTest.mouseClick(panel, Qt.LeftButton, pos=QPoint(55, panel.height() * 3 // 4))
+        QTest.mouseClick(panel, Qt.LeftButton, pos=QPoint(55, int(panel._row_height() * 1.5)))
         assert not panel.expanded
         draw.clear()
         panel.grab()
         assert not draw
-        QTest.mouseClick(panel, Qt.LeftButton, pos=QPoint(55, panel.height() * 3 // 4))
+        QTest.mouseClick(panel, Qt.LeftButton, pos=QPoint(55, int(panel._row_height() * 1.5)))
         draw.clear()
         panel.set_snapshot(Snapshot("mock", quotes, trends={
             symbols[1]: Trend(realtime_bars=[Bar("2026-11-20 10:30", 99, 101, 99, 101)]),
@@ -221,6 +225,36 @@ def test_docked_watchlist_fits_or_scrolls_through_last_stock(tmp_path, monkeypat
         assert drawn() == symbols
         assert panel.first == 0
         assert panel.minimum_height() < panel.preferred_height()
+    finally:
+        panel.close()
+        app.processEvents()
+
+
+def test_two_stocks_do_not_stretch_apart_in_a_tall_dock(tmp_path, monkeypatch):
+    from stockwidget.ui.docked_book import DockedBook
+
+    app = QApplication.instance() or QApplication([])
+    panel = DockedBook()
+    symbols = ["600000", "600001"]
+    store = Store(tmp_path / "settings.json")
+    store.update({"display_theme": "theme4", "symbols": symbols})
+    config = store.update({
+        "stock_name_font_size": 12, "stock_price_font_size": 12, "stock_percent_font_size": 12,
+        "dark_trade_font_size": 12, "chart_label_font_size": 12,
+    })
+    panel.configure(config, {})
+    assert panel.preferred_height() == 228
+    drawn = []
+    monkeypatch.setattr(panel, "_paint_stock", lambda p, s, h: drawn.append((s, p.transform().dy(), h)))
+    panel.resize(316, 480)
+    panel.show()
+    try:
+        panel.grab()
+        assert drawn[-2:] == [(symbols[0], 0, 114), (symbols[1], 114, 114)]
+        QTest.mouseClick(panel, Qt.LeftButton, pos=QPoint(55, 140))
+        assert panel.expanded == {symbols[1]}
+        QTest.mouseClick(panel, Qt.LeftButton, pos=QPoint(55, 300))
+        assert panel.expanded == {symbols[1]}
     finally:
         panel.close()
         app.processEvents()
