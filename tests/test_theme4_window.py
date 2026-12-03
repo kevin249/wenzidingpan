@@ -43,13 +43,13 @@ def test_docked_watchlist_and_theme_roundtrip(tmp_path, monkeypatch):
     snap = Snapshot("mock", quotes, trends={s: trend for s in symbols})
     window.update_snapshot(snap, "")
     cfg = store.update({"display_theme": "theme4", "tdw_recent_five": True, "grayscale": False,
-                        "theme4_height": 376})
+                        "theme4_height": 230})
     window.apply_config(cfg)
     window.show()
     try:
         app.processEvents()
         panel = window.docked_book
-        assert window.height() == 376 and panel.height() < panel.preferred_height()
+        assert window.height() == 230 and panel.height() < panel.preferred_height()
         assert window.height() < window.screen().availableGeometry().height()
         assert panel.isVisible() and not window.focus_host.isVisible()
         assert panel.visible_symbols() == symbols[:2] and not panel.expanded
@@ -243,18 +243,47 @@ def test_two_stocks_do_not_stretch_apart_in_a_tall_dock(tmp_path, monkeypatch):
         "dark_trade_font_size": 12, "chart_label_font_size": 12,
     })
     panel.configure(config, {})
-    assert panel.preferred_height() == 228
+    assert panel.preferred_height() == 188
     drawn = []
     monkeypatch.setattr(panel, "_paint_stock", lambda p, s, h: drawn.append((s, p.transform().dy(), h)))
     panel.resize(316, 480)
     panel.show()
     try:
         panel.grab()
-        assert drawn[-2:] == [(symbols[0], 0, 114), (symbols[1], 114, 114)]
+        assert drawn[-2:] == [(symbols[0], 0, 94), (symbols[1], 94, 94)]
         QTest.mouseClick(panel, Qt.LeftButton, pos=QPoint(55, 140))
         assert panel.expanded == {symbols[1]}
         QTest.mouseClick(panel, Qt.LeftButton, pos=QPoint(55, 300))
         assert panel.expanded == {symbols[1]}
+    finally:
+        panel.close()
+        app.processEvents()
+
+
+def test_multi_stock_depth_plot_reaches_row_boundary(tmp_path, monkeypatch):
+    from stockwidget.ui.docked_book import DockedBook
+
+    app = QApplication.instance() or QApplication([])
+    panel = DockedBook()
+    symbols = ["600000", "600001"]
+    store = Store(tmp_path / "settings.json")
+    config = store.update({"display_theme": "theme4", "symbols": symbols})
+    levels = (DepthLevel("ask", 102, 100), DepthLevel("bid", 98, 100))
+    depths = {symbol: DepthSnapshot(symbol, levels, available=True, depth_mode=DEPTH_FULL)
+              for symbol in symbols}
+    panel.configure(config, depths)
+    panel.set_snapshot(Snapshot("mock", [Quote(symbol, symbol, 100) for symbol in symbols]))
+    panel.resize(316, panel.preferred_height())
+    positions = []
+    monkeypatch.setattr(panel, "_draw_book", lambda p, levels, y, *args: positions.append(
+        (p.transform().dy(), y(levels[0].price), y(levels[1].price))))
+    panel.show()
+    try:
+        panel.grab()
+        first, second = positions[-2:]
+        assert first[1] > 0  # title is above the upper band
+        assert first[2] + 1 == pytest.approx(second[0])  # only the stroke's own edge
+        assert second[1:] == pytest.approx(first[1:])
     finally:
         panel.close()
         app.processEvents()

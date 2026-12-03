@@ -115,10 +115,16 @@ class DockedBook(QWidget):
     def _plot_margin(self, height):
         return min(self._preferred_plot_margin(), height * HEADER_HEIGHT_FRACTION)
 
+    def _plot_bottom_inset(self, top):
+        if len(self.config.symbols) <= 1:
+            return top
+        # Only reserve enough space to keep the last depth stroke inside the row.
+        return math.ceil(self.config.depth_line_width / 2)
+
     def _preferred_row_height(self):
         margin = self._preferred_plot_margin()
         return math.ceil(max(
-            2 * (margin + PRICE_BAND_PERCENT * self.percent_spacing()),
+            margin + self._plot_bottom_inset(margin) + 2 * PRICE_BAND_PERCENT * self.percent_spacing(),
             self._label_margin() / HEADER_HEIGHT_FRACTION,
         ))
 
@@ -362,8 +368,10 @@ class DockedBook(QWidget):
         price = quote.price
         have_price = bool(price and math.isfinite(price) and price > 0 and not quote.error)
         visible_chart = symbol in self.expanded and config.stock_component_visible(symbol, "chart")
-        center = height / 2
-        spacing = (center - margin) / PRICE_BAND_PERCENT
+        plot_bottom = height - self._plot_bottom_inset(margin)
+        plot_height = plot_bottom - margin
+        center = margin + plot_height / 2
+        spacing = plot_height / (2 * PRICE_BAND_PERCENT)
         max_size = max(7, math.floor(spacing))
         price_font = self._font(min(config.stock_price_font_size, max_size, max(7, int(margin - 4))),
                                 config.stock_price_bold, config.theme4_price_italic)
@@ -399,7 +407,7 @@ class DockedBook(QWidget):
             radius = value * PRICE_BAND_PERCENT / 100
             low, high = float(value - radius), float(value + radius)
             levels = [level for level in levels if low <= level.price <= high and level.volume > 0]
-            scale = max(1, center - margin) / float(radius)
+            scale = plot_height / (2 * float(radius))
 
             def y(value):
                 return center - (value - price) * scale
@@ -417,7 +425,7 @@ class DockedBook(QWidget):
             if visible_chart:
                 chart_start = price_start + price_width if left else PLOT_EDGE
                 chart_rect = QRectF(chart_start, margin, content_width - book_width - price_width,
-                                    height - 2 * margin)
+                                    plot_height)
                 trend = self.trends.get(symbol)
                 if trend is not None and trend.realtime_bars and len(trend.realtime_bars[-1].time) > 16:
                     self._draw_chart(p, trend, chart_rect, chart_padding, axis_width, ink)
@@ -433,7 +441,7 @@ class DockedBook(QWidget):
                                   stretch, price_ink, left)
         else:
             p.setFont(self._font(config.chart_label_font_size))
-            self._draw_text(p, quote.error or "等待现价", QRectF(4, height / 2 - 20, width - 8, 40),
+            self._draw_text(p, quote.error or "等待现价", QRectF(4, margin, width - 8, plot_height),
                             Qt.AlignHCenter, label_ink)
         if depth is not None:
             last = self._receipts.get(symbol)
