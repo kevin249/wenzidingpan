@@ -795,7 +795,7 @@ def test_theme3_book_keeps_ordinary_volume_ratios_with_extreme_order(app, monkey
         limit = chart._book_width(400, span)
         with QPainter(image) as painter:
             chart._draw_depth(painter, 400, 200, None, limit)
-        assert widths == pytest.approx([span * .5 * f for f in (1, .75, .075, .00075)])
+        assert widths == pytest.approx([span * .5 * f for f in (1, .01, .001, .00001)])
         assert widths[1] / widths[2] == pytest.approx(10)
         assert widths[2] / widths[3] == pytest.approx(100)
         assert widths[0] > widths[1] > widths[2] > widths[3] > 0
@@ -834,7 +834,7 @@ def test_theme3_marks_live_book_changes_without_stretching_bars(app, monkeypatch
     assert any(len(s) == 8 and s[2] == ':' and s[5] == ':' for s in captions)
     assert not any('L2 ' in s or '窗内' in s or '变2档' in s for s in captions)
     assert len(changed_widths) == len(original_widths) == 1
-    assert changed_widths[0] / original_widths[0] == pytest.approx(.75)
+    assert changed_widths[0] / original_widths[0] == pytest.approx(4 / 3000)
     chart.close()
 
 
