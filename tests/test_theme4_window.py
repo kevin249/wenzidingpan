@@ -42,9 +42,9 @@ def test_theme4_repaints_only_rows_with_visible_changes(tmp_path, monkeypatch):
         painted = []
         original = panel._paint_stock
 
-        def record(painter, symbol, height):
+        def record(painter, symbol, height, tdw_height):
             painted.append(symbol)
-            original(painter, symbol, height)
+            original(painter, symbol, height, tdw_height)
 
         monkeypatch.setattr(panel, "_paint_stock", record)
         # All trend objects can be fresh wrappers around the same displayed data.
@@ -121,17 +121,17 @@ def test_docked_watchlist_and_theme_roundtrip(tmp_path, monkeypatch):
         assert panel._receipts[symbols[0]] == (depth, True)
         QTest.mouseClick(panel, Qt.LeftButton, pos=QPoint(55, int(panel._row_height() * 1.5)))
         assert panel.expanded == {symbols[1]}
-        draw, paths, power_draws, candles, axis_labels = [], [], [], [], []
+        draw, paths, power_draws, candles, plots = [], [], [], [], []
         guide_alphas, tdw_alphas = [], []
         original = panel._draw_chart
         stroke_path = QPainter.strokePath
         draw_line = QPainter.drawLine
         draw_panel = tdw_overlay.draw_power_panel
-        draw_text = panel._draw_text
 
-        def record(p, trend, *args):
+        def record(p, trend, rect, y, tdw_height, ink):
             draw.extend(trend.realtime_bars)
-            original(p, trend, *args)
+            plots.append((rect, p.transform().dy(), [y(bar.close) for bar in bars]))
+            original(p, trend, rect, y, tdw_height, ink)
 
         def record_path(painter, path, pen):
             paths.append((path, pen.color(), pen.widthF()))
@@ -149,16 +149,10 @@ def test_docked_watchlist_and_theme_roundtrip(tmp_path, monkeypatch):
             power_draws.append((power, [x(i) for i in range(len(power))], p.transform().dy(), kwargs["show_caption"]))
             return draw_panel(p, power, x, *args, **kwargs)
 
-        def record_text(p, text, rect, *args, **kwargs):
-            if p.transform().dy() > panel._row_height():
-                axis_labels.append((text, rect.x(), rect.center().y(), p.transform().dy()))
-            return draw_text(p, text, rect, *args, **kwargs)
-
         monkeypatch.setattr(panel, "_draw_chart", record)
         monkeypatch.setattr(QPainter, "strokePath", record_path)
         monkeypatch.setattr(QPainter, "drawLine", record_line)
         monkeypatch.setattr(tdw_overlay, "draw_power_panel", record_tdw)
-        monkeypatch.setattr(panel, "_draw_text", record_text)
         with monkeypatch.context() as chart_paint:
             chart_paint.setattr(tdw_overlay, "draw_realtime_candles", lambda *args, **kwargs: candles.append(args))
             panel.grab()
@@ -170,21 +164,19 @@ def test_docked_watchlist_and_theme_roundtrip(tmp_path, monkeypatch):
         assert first.y > second.y > afternoon.y > last.y
         assert (afternoon.x - first.x) / (last.x - first.x) == pytest.approx(.5)
         assert (second.x - first.x) / (last.x - first.x) == pytest.approx(.25)
-        assert [text for text, *_ in axis_labels] == ["100.00", "101.00", "102.00", "103.00"]
-        assert all(x > last.x for _, x, _, _ in axis_labels)
-        row_height = panel._row_height()
-        assert [top for _, _, _, top in axis_labels] == pytest.approx(
-            [row_height + panel._plot_margin(row_height)] * len(axis_labels)
-        )
-        assert [y for _, _, y, _ in axis_labels] == pytest.approx([point.y for point in (first, second, afternoon, last)])
+        [(rect, row_y, prices_y)] = plots
+        assert row_y == pytest.approx(panel._row_height())
+        assert prices_y == pytest.approx([point.y for point in (first, second, afternoon, last)])
+        assert second.y == pytest.approx(rect.center().y())
+        assert rect.top() <= last.y < first.y <= rect.bottom()
+        assert (first.x, last.x) == pytest.approx((0, rect.width()))
         [(average, _color, average_width)] = [entry for entry in paths if entry[1] == QColor("#ffff00")]
         assert average_width == cfg.average_line_width
         assert (average.elementAt(0).x, average.elementAt(1).x) == (first.x, last.x)
         power, power_x, power_top, show_caption = power_draws[-1]
         assert power == [0, 1, 2, 3] and not show_caption
         assert power_x == [point.x for point in (first, second, afternoon, last)]
-        price_top = axis_labels[0][3]
-        assert power_top - price_top - first.y == pytest.approx(max(chart_width, average_width) / 2)
+        assert power_top == pytest.approx(row_y + rect.bottom())
         assert guide_alphas == [1] * 6
         # 分隔线、四条参考线、三段动力线和信号连线各自保留原始不透明度。
         base_tdw_alphas = [85 / 255] + [220 / 255] * 4 + [1] * 4
@@ -216,7 +208,7 @@ def test_docked_watchlist_and_theme_roundtrip(tmp_path, monkeypatch):
         assert not draw
         window.apply_config(store.update({"theme4_side": "right", "theme4_width": 340,
                                           "theme4_tone": "dark"}))
-        assert window.width() == 340 and panel.expanded == {symbols[1]}
+        assert window.width() > 340 and panel.expanded == {symbols[1]}
         assert window.geometry().right() == window.screen().geometry().right()
         app.sendEvent(panel, QWheelEvent(QPointF(30, 30), QPointF(30, 30), QPoint(),
                       QPoint(0, -120), Qt.NoButton, Qt.NoModifier, Qt.ScrollUpdate, False))
@@ -245,9 +237,9 @@ def test_docked_watchlist_fits_or_scrolls_through_last_stock(tmp_path, monkeypat
     painted = []
     paint_stock = panel._paint_stock
 
-    def record(painter, symbol, height):
+    def record(painter, symbol, height, tdw_height):
         painted.append(symbol)
-        paint_stock(painter, symbol, height)
+        paint_stock(painter, symbol, height, tdw_height)
 
     def scroll(delta):
         app.sendEvent(panel, QWheelEvent(QPointF(30, 30), QPointF(30, 30), QPoint(),
@@ -303,7 +295,7 @@ def test_two_stocks_do_not_stretch_apart_in_a_tall_dock(tmp_path, monkeypatch):
     panel.configure(config, {})
     assert panel.preferred_height() == 188
     drawn = []
-    monkeypatch.setattr(panel, "_paint_stock", lambda p, s, h: drawn.append((s, p.transform().dy(), h)))
+    monkeypatch.setattr(panel, "_paint_stock", lambda p, s, h, tdw_height: drawn.append((s, p.transform().dy(), h)))
     panel.resize(316, 480)
     panel.show()
     try:
@@ -381,7 +373,7 @@ def test_two_percent_book_uses_only_in_band_levels(tmp_path, monkeypatch):
     panel.close()
 
 
-def test_collapsed_book_keeps_chart_side_empty(tmp_path, monkeypatch):
+def test_collapsed_book_fills_width_up_to_price_column(tmp_path, monkeypatch):
     from stockwidget.ui.docked_book import DockedBook
     app = QApplication.instance() or QApplication([])
     panel = DockedBook()
@@ -406,7 +398,7 @@ def test_collapsed_book_keeps_chart_side_empty(tmp_path, monkeypatch):
     panel.grab()
     assert [text for text, _ in texts] == ["示例", "—", "—", "101.00", "100.00", "99.00"]
     assert len(lines) == 3
-    assert all(0 < a.y() < panel.height() and b.x() < panel.width() / 2 for a, b, _ in lines)
+    assert all(0 < a.y() < panel.height() and panel.width() / 2 < b.x() < panel.width() for a, b, _ in lines)
     assert all(style == Qt.DashLine for _, _, style in lines)
     assert all(0 < x - line[1].x() <= 3.1 for (_, x), line in zip(texts[-3:], lines))
     panel.close()
@@ -414,7 +406,7 @@ def test_collapsed_book_keeps_chart_side_empty(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("side", ["left", "right"])
 @pytest.mark.parametrize("width", [THEME4_MIN_WIDTH, 120, 163, 290, 560])
-def test_chart_click_preserves_book_layout(tmp_path, monkeypatch, side, width):
+def test_chart_click_overlays_book_and_adds_full_width_tdw(tmp_path, monkeypatch, side, width):
     from stockwidget.ui.docked_book import DockedBook
     app = QApplication.instance() or QApplication([])
     panel = DockedBook()
@@ -442,9 +434,18 @@ def test_chart_click_preserves_book_layout(tmp_path, monkeypatch, side, width):
         book.append((y(102), y(98), edge, extent))
         draw_book(p, levels, y, edge, extent, dark)
 
-    def record_chart(p, trend, rect, padding, axis_width, ink):
-        chart.append((rect, axis_width))
-        draw_chart(p, trend, rect, padding, axis_width, ink)
+    tdw_panels = []
+    draw_power = tdw_overlay.draw_power_panel
+
+    def record_chart(p, trend, rect, y, tdw_height, ink):
+        chart.append((rect, y(102), y(98), tdw_height))
+        draw_chart(p, trend, rect, y, tdw_height, ink)
+
+    def record_power(p, power, x, end, span, height, *args, **kwargs):
+        tdw_panels.append((p.transform().dx(), p.transform().dy(), end, span, height))
+        return draw_power(p, power, x, end, span, height, *args, **kwargs)
+
+    monkeypatch.setattr(tdw_overlay, "draw_power_panel", record_power)
 
     def record_lines(p, lines):
         book_strokes.extend(line.length() for line in lines)
@@ -465,30 +466,69 @@ def test_chart_click_preserves_book_layout(tmp_path, monkeypatch, side, width):
         QTest.mouseClick(panel, Qt.LeftButton, pos=panel.rect().center())
         expanded = panel.grab().toImage()
         [(top, bottom, edge, extent), expanded_book] = book
-        [(rect, axis_width)] = chart
-        assert expanded_book == (top, bottom, edge, extent)
+        [(rect, chart_top, chart_bottom, tdw_height)] = chart
+        span = abs(extent)
+        assert span > 0 and max(book_strokes) == pytest.approx(span)
+        assert expanded.width() == width + span
+        assert expanded.height() == collapsed.height() + tdw_height
+        assert rect.width() == 2 * span
+        assert curve_spans == pytest.approx([2 * span])
+        assert expanded_book == pytest.approx((top, bottom, edge if side == "left" else edge + span, extent))
+        assert (chart_top, chart_bottom) == pytest.approx((top, bottom))
         assert (rect.top(), rect.bottom()) == pytest.approx((top, bottom))
-        assert abs(extent) > 0
-        assert max(book_strokes) == pytest.approx(abs(extent))
-        assert curve_spans == pytest.approx([2 * max(book_strokes)])
-        if width >= 290:
-            assert axis_width > 0
-        chart_box = rect.toAlignedRect()
-        book_box = panel.rect()
         if side == "left":
-            assert edge == 4 and edge < edge + extent < rect.left()
-            assert rect.right() == pytest.approx(width - 4)
-            book_box.setRight(chart_box.left() - 1)
+            assert rect.left() == edge == 4
         else:
-            assert edge == width - 4 and rect.right() < edge + extent < edge
-            assert rect.left() == 4
-            book_box.setLeft(chart_box.right() + 1)
-        assert expanded.copy(book_box) == collapsed.copy(book_box)
-        assert expanded.copy(chart_box) != collapsed.copy(chart_box)
-        QTest.mouseClick(panel, Qt.LeftButton, pos=panel.rect().center())
+            assert rect.right() == expanded.width() - 4 == edge + span
+        assert tdw_panels == [(rect.left(), rect.bottom(), 2 * span, 2 * span, tdw_height)]
+        QTest.mouseClick(panel, Qt.LeftButton, pos=QPoint(int(rect.center().x()), int(rect.bottom() + tdw_height / 2)))
         assert panel.grab().toImage() == collapsed
     finally:
         panel.close()
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_overlay_anchors_and_reuses_one_width_across_rows(tmp_path, side):
+    app = QApplication.instance() or QApplication([])
+    symbols = ["600000", "603986"]
+    store = Store(tmp_path / "config.json")
+    cfg = store.update({"display_theme": "theme4", "theme4_side": side,
+                        "theme4_width": 210, "symbols": symbols})
+    window = TickerWindow(cfg)
+    panel = window.docked_book
+    window.update_snapshot(Snapshot("mock", [Quote(s, s, 100) for s in symbols]), "")
+    window.show()
+    try:
+        app.processEvents()
+        original = window.geometry()
+        anchor = (lambda: window.geometry().left()) if side == "left" else (lambda: window.geometry().right())
+        edge = anchor()
+        row_height = panel.height() // 2
+        x = 40 if side == "left" else -40
+
+        def click(y):
+            QTest.mouseClick(panel, Qt.LeftButton, pos=QPoint(x if x > 0 else panel.width() + x, y))
+            assert anchor() == edge
+            assert panel.visible_symbols() == symbols
+
+        click(row_height // 2)
+        expanded_width = window.width()
+        extra = window.height() - original.height()
+        assert expanded_width > original.width() and extra > 0
+        click(row_height + extra + row_height // 2)
+        assert panel.expanded == set(symbols)
+        assert window.width() == expanded_width
+        assert window.height() == original.height() + 2 * extra
+        click(row_height + extra // 2)
+        assert panel.expanded == {symbols[1]}
+        assert window.width() == expanded_width
+        click(row_height + row_height // 2)
+        assert not panel.expanded
+        assert window.geometry() == original
+        assert (cfg.theme4_width, cfg.theme4_height) == (210, 0)
+    finally:
+        window.close()
+        app.processEvents()
 
 
 def test_narrow_header_and_quotes_use_configured_styles(tmp_path, monkeypatch):
@@ -702,7 +742,7 @@ def test_white_background_book_still_has_shaded_volume(tmp_path):
     dark = min(canvas.pixelColor(24, y).lightness() for y in range(131, 135))
     pale = min(canvas.pixelColor(24, y).lightness() for y in range(54, 58))
     assert dark < pale < 190
-    assert canvas.pixelColor(305, 90) == QColor("white")
+    assert canvas.pixelColor(180, 90) == QColor("white")
     panel.close()
 
 

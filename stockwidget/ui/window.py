@@ -421,6 +421,7 @@ class TickerWindow(QWidget):
         self.stealth = StealthPanel(self)
         self.docked_book = DockedBook(self)
         self.docked_book.depth_painted.connect(self.depth_painted, Qt.QueuedConnection)
+        self.docked_book.layout_changed.connect(self._position_dock)
         self.docked_book.resize_preview.connect(self._position_dock)
         self.docked_book.resize_requested.connect(self._commit_dock_resize)
         self.empty_label = QLabel("自选列表为空\n点击 ⚙ 在浏览器里添加代码")
@@ -1489,7 +1490,7 @@ class TickerWindow(QWidget):
     def _commit_dock_resize(self, dimensions):
         self._position_dock(dimensions)
         self._dock_origin = self.pos()
-        actual = {"theme4_width": self.width(), "theme4_height": self.height()}
+        actual = {"theme4_width": self._dock_base_size.width(), "theme4_height": self._dock_base_size.height()}
         patch = {key: actual[key] for key in dimensions}
         patch["bounds"] = self.current_bounds(stop_pending=True)
         self.dock_settings_requested.emit(patch)
@@ -1519,6 +1520,16 @@ class TickerWindow(QWidget):
         x = edge if self._config.theme4_snap else origin.x()
         if not self._config.theme4_snap and "theme4_width" in sizes:
             width = min(width, max(THEME4_MIN_WIDTH, rect.right() - max(x, rect.left()) + 1))
+        # Settings and drag-resizing refer to the collapsed window. Only the
+        # visible rows contribute temporary chart width and TDW height.
+        self._dock_base_size = QSize(width, height)
+        frame = self.layout().contentsMargins()
+        horizontal = frame.left() + frame.right()
+        canvas = self.docked_book.layout_size(QSize(width - horizontal, height - chrome))
+        width = min(rect.width(), canvas.width() + horizontal)
+        height = min(rect.height(), canvas.height() + chrome)
+        if self._config.theme4_snap and side == "right":
+            x = rect.right() - width + 1
         x = round(_clamp(x, rect.left(), rect.right() - width + 1))
         y = round(_clamp(origin.y(), rect.top(), rect.bottom() - height + 1))
         self.setGeometry(x, y, width, height)

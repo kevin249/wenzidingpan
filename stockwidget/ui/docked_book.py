@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from decimal import Decimal, ROUND_HALF_UP
 
-from PySide6.QtCore import QLineF, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QLineF, QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QApplication, QWidget
 
@@ -15,7 +15,7 @@ from ..mcp_depth import depth_is_stale, depth_time_label
 from ..providers.base import Quote
 from ..symbols import classify
 from . import tdw_overlay
-from .depth_layout import DEPTH_SCALE_TOOLTIP, depth_line_opacities, depth_volume_scale
+from .depth_layout import depth_line_opacities, intraday_depth_scale
 from .theme import (
     configured_text_color, direction_color, down_color, fmt_money, fmt_price,
     make_font, region_text_color, up_color, with_opacity,
@@ -26,7 +26,6 @@ from .time_axis import SESSION_MINUTES, average_points, trading_minute
 SINGLE_STOCK_PLOT_MARGIN = 42
 PLOT_EDGE = 4
 CHART_TO_BOOK_WIDTH = 2
-PRICE_AXIS_GUTTER = 7
 PRICE_BAND_PERCENT = 2
 RESIZE_EDGE = 10
 MIN_ROW_HEIGHT = 46
@@ -67,18 +66,22 @@ def _depth_code(symbol):
 
 class DockedBook(QWidget):
     depth_painted = Signal(object, bool)
+    layout_changed = Signal()
     resize_preview = Signal(dict)
     resize_requested = Signal(dict)
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.config = Config()
-        self.setToolTip(DEPTH_SCALE_TOOLTIP)
+        self.setToolTip("买卖挂单共用线性比例。末端带短虚线的挂单量超出显示宽度。")
         self.quotes = {}
         self.depths = {}
         self.trends = {}
         self.expanded = set()
         self.first = 0
+        self._base_size = None
+        self._standalone_target = None
+        self._label_space = 0
         self._receipts = {}
         self._pressed = None
         self._resize_axes = (False, False)
@@ -93,7 +96,8 @@ class DockedBook(QWidget):
         self._receipts.clear()
         wanted = set(config.symbols)
         self.quotes = {key: value for key, value in self.quotes.items() if key in wanted}
-        self.expanded.intersection_update(wanted)
+        self.expanded.intersection_update(s for s in wanted if config.stock_component_visible(s, "chart"))
+        self._measure_prices()
         self.first = min(self.first, self._last_first())
         self.update()
 
@@ -108,7 +112,12 @@ class DockedBook(QWidget):
                   and self._chart_changed(self.trends.get(symbol), trends.get(symbol))):
                 changed.append(symbol)
         self.quotes, self.trends = quotes, trends
-        self._update_rows(changed)
+        old_space = self._label_space
+        self._measure_prices()
+        if self._label_space != old_space:
+            self._relayout()
+        else:
+            self._update_rows(changed)
 
     @staticmethod
     def _chart_changed(previous, current):
@@ -123,21 +132,74 @@ class DockedBook(QWidget):
     def depth_changed(self, code):
         self._update_rows(symbol for symbol in self.visible_symbols() if _depth_code(symbol) == code)
 
-    def _row_rect(self, index, height):
-        return QRectF(0, index * height, self.width(), height)
+    def _measure_prices(self):
+        # Reserve a common column for all rows, independent of which ones are open.
+        c = self.config
+        metrics = QFontMetrics(self._font(max(c.stock_price_font_size, c.chart_label_font_size),
+                                         c.stock_price_bold, c.theme4_price_italic), self)
+        prices = [q.price for q in self.quotes.values() if q.price and math.isfinite(q.price)]
+        self._label_space = 6 + max(metrics.horizontalAdvance(fmt_price(price))
+                                    for price in (prices or [100.0]))
+
+    def _price_width(self, width):
+        return min(self._label_space, int((width - 2 * PLOT_EDGE) * .55))
+
+    def _tdw_height(self, height):
+        margin = self._plot_margin(height)
+        plot = height - margin - self._plot_bottom_inset(margin)
+        return max(28, round(plot / 2))
+
+    def layout_size(self, base):
+        """Compute temporary expansion from the collapsed viewport, never from the last expansion."""
+        self._base_size = QSize(base)
+        self.first = min(self.first, self._last_first())
+        symbols = self.visible_symbols()
+        count = len(self.expanded.intersection(symbols))
+        if not count:
+            return QSize(base)
+        book = base.width() - 2 * PLOT_EDGE - self._price_width(base.width())
+        height = self._base_row_height()
+        needed = len(symbols) * height + count * self._tdw_height(height)
+        return QSize(base.width() + (CHART_TO_BOOK_WIDTH - 1) * book, max(base.height(), round(needed)))
+
+    def _relayout(self):
+        if self.isWindow():
+            # Standalone panel (the desktop window normally owns screen clamping).
+            size = self.layout_size(self._base_size or self.size())
+            self._standalone_target = size
+            self.resize(size)
+            if not self.expanded.intersection(self.visible_symbols()):
+                self._base_size = None
+        else:
+            self.layout_changed.emit()
+        self._receipts.clear()
+        self.update()
+
+    def _row_rects(self):
+        symbols = self.visible_symbols()
+        base = self._base_row_height()
+        extra = self._tdw_height(base)
+        total = len(symbols) * base + len(self.expanded.intersection(symbols)) * extra
+        # If the work area is too small, fit the same page without losing the clicked row.
+        scale = min(1., self.height() / max(1., total))
+        top = 0.
+        for symbol in symbols:
+            height = (base + (extra if symbol in self.expanded else 0)) * scale
+            yield symbol, QRectF(0, top, self.width(), height), base * scale
+            top += height
 
     def _update_rows(self, symbols):
         changed = set(symbols)
         if changed and self.isVisible():
-            height = self._row_height()
-            for index, symbol in enumerate(self.visible_symbols()):
+            for symbol, rect, _ in self._row_rects():
                 if symbol in changed:
-                    self.update(self._row_rect(index, height).toAlignedRect())
+                    self.update(rect.toAlignedRect())
 
     def page_size(self):
         count = max(1, len(self.config.symbols))
-        compact_rows = min(2, max(1, self.height() // MIN_ROW_HEIGHT))
-        return min(count, max(compact_rows, self.height() // self._preferred_row_height()))
+        height = self._base_size.height() if self._base_size else self.height()
+        compact_rows = min(2, max(1, height // MIN_ROW_HEIGHT))
+        return min(count, max(compact_rows, height // self._preferred_row_height()))
 
     def _last_first(self):
         return max(0, len(self.config.symbols) - self.page_size())
@@ -167,12 +229,15 @@ class DockedBook(QWidget):
             self._label_margin() / HEADER_HEIGHT_FRACTION,
         ))
 
-    def _row_height(self):
-        height = self.height() / self.page_size()
+    def _base_row_height(self):
+        height = (self._base_size.height() if self._base_size else self.height()) / self.page_size()
         # Extra manual height is spare space, not a gap between stocks.
         if len(self.config.symbols) > 1:
             return min(height, self._preferred_row_height())
         return height
+
+    def _row_height(self):
+        return next((height for _, _, height in self._row_rects()), self._base_row_height())
 
     def preferred_height(self):
         return self._preferred_row_height() * max(1, len(self.config.symbols))
@@ -190,6 +255,9 @@ class DockedBook(QWidget):
         return self.config.symbols[first:first + self.page_size()]
 
     def resizeEvent(self, event):
+        if self.isWindow() and event.size() != self._standalone_target:
+            self._base_size = None
+            self._standalone_target = None
         self.first = min(self.first, self._last_first())
         self._receipts.clear()
         super().resizeEvent(event)
@@ -215,8 +283,7 @@ class DockedBook(QWidget):
             last = self._last_first()
             first = min(last, self.first)
             self.first = min(last, max(0, first + (-1 if delta > 0 else 1)))
-            self._receipts.clear()
-            self.update()
+            self._relayout()
         event.accept()
 
     def resize_edges(self, point):
@@ -233,9 +300,10 @@ class DockedBook(QWidget):
         patch = {}
         if width and offset.x():
             dx = -offset.x() if self._resize_from_left() else offset.x()
-            patch["theme4_width"] = min(THEME4_MAX_WIDTH, max(THEME4_MIN_WIDTH, start.width() + dx))
+            target = start.width() + round(dx / self._resize_factor[0])
+            patch["theme4_width"] = min(THEME4_MAX_WIDTH, max(THEME4_MIN_WIDTH, target))
         if height and offset.y():
-            patch["theme4_height"] = max(1, start.height() + offset.y())
+            patch["theme4_height"] = max(1, start.height() + round(offset.y() / self._resize_factor[1]))
         return patch
 
     def mouseMoveEvent(self, event):
@@ -255,7 +323,10 @@ class DockedBook(QWidget):
             self._pressed = event.globalPosition().toPoint()
             self._resize_axes = self.resize_edges(event.position())
             if any(self._resize_axes):
-                self._resize_start = self.window().size()
+                base = self._base_size or self.size()
+                self._resize_start = self.window().size() - self.size() + base
+                self._resize_factor = (CHART_TO_BOOK_WIDTH if self.width() > base.width() else 1,
+                                       self.height() / max(1, base.height()))
             event.accept()
 
     def mouseReleaseEvent(self, event):
@@ -273,11 +344,11 @@ class DockedBook(QWidget):
                 self.resize_preview.emit({})
         elif (offset.manhattanLength() < QApplication.startDragDistance()
               and self.rect().contains(event.position().toPoint())):
-            index = int(event.position().y() / max(1, self._row_height()))
-            symbols = self.visible_symbols()
-            if index < len(symbols) and self.config.stock_component_visible(symbols[index], "chart"):
-                self.expanded.symmetric_difference_update({symbols[index]})
-                self.update()
+            for symbol, rect, _ in self._row_rects():
+                if rect.contains(event.position()) and self.config.stock_component_visible(symbol, "chart"):
+                    self.expanded.symmetric_difference_update({symbol})
+                    self._relayout()
+                    break
         event.accept()
 
     def cancel_click(self):
@@ -357,13 +428,13 @@ class DockedBook(QWidget):
                            self._quote_ink(config.stock_percent_color, change, ink, "percent"), False))
         return fields
 
-    def _draw_header(self, p, fields, fonts, widths, left, margin):
+    def _draw_header(self, p, fields, fonts, widths, left, margin, row_width):
         gaps = (len(fields) - 1) * HEADER_GAP
-        available = max(1, self.width() - 2 * HEADER_PADDING)
+        available = max(1, row_width - 2 * HEADER_PADDING)
         extent = sum(widths) + gaps
         stretch = min(1, available / max(1, extent))
         p.save()
-        p.translate(HEADER_PADDING if left else self.width() - HEADER_PADDING - extent * stretch, 0)
+        p.translate(HEADER_PADDING if left else row_width - HEADER_PADDING - extent * stretch, 0)
         p.scale(stretch, 1)
         x = 0
         for (text, _, color, shadow), font, width in zip(fields, fonts, widths):
@@ -376,23 +447,30 @@ class DockedBook(QWidget):
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
-        row_height = self._row_height()
         dirty = event.region()
-        for i, symbol in enumerate(self.visible_symbols()):
-            row = self._row_rect(i, row_height)
+        for symbol, row, base_height in self._row_rects():
             if not dirty.intersects(row.toAlignedRect()):
                 continue
             painter.save()
             painter.translate(0, row.top())
-            painter.setClipRect(QRectF(0, 0, self.width(), row_height))
-            self._paint_stock(painter, symbol, row_height)
+            painter.setClipRect(QRectF(0, 0, self.width(), row.height()))
+            self._paint_stock(painter, symbol, base_height, row.height() - base_height)
             painter.restore()
         painter.end()
 
-    def _paint_stock(self, p, symbol, height):
-        width = self.width()
+    def _paint_stock(self, p, symbol, height, tdw_height):
         config = self.config
         left = config.theme4_side == "left"
+        visible_chart = symbol in self.expanded
+        base_width = self._base_size.width() if self._base_size else self.width()
+        price_width = self._price_width(base_width)
+        units = CHART_TO_BOOK_WIDTH if visible_chart else 1
+        book_width = min(base_width - 2 * PLOT_EDGE - price_width,
+                         (self.width() - 2 * PLOT_EDGE - price_width) / units)
+        plot_width = units * book_width
+        width = plot_width + price_width + 2 * PLOT_EDGE
+        if not left:
+            p.translate(self.width() - width, 0)
         dark = config.theme4_tone == "dark"
         ink = QColor("#fafafa" if dark else "#171717")
         rule = with_opacity(QColor("#777777"), config.theme4_depth_opacity)
@@ -407,75 +485,71 @@ class DockedBook(QWidget):
 
         price = quote.price
         have_price = bool(price and math.isfinite(price) and price > 0 and not quote.error)
-        visible_chart = symbol in self.expanded and config.stock_component_visible(symbol, "chart")
         plot_bottom = height - self._plot_bottom_inset(margin)
         plot_height = plot_bottom - margin
         center = margin + plot_height / 2
-        spacing = plot_height / (2 * PRICE_BAND_PERCENT)
+        trend = self.trends.get(symbol) if visible_chart else None
+        if trend is not None and (not trend.realtime_bars or len(trend.realtime_bars[-1].time) <= 16):
+            trend = None
+        if have_price:
+            value = Decimal(str(price))
+            radius = value * PRICE_BAND_PERCENT / 100
+            low, high = float(value - radius), float(value + radius)
+            levels = [level for level in levels if low <= level.price <= high and level.volume > 0]
+            # Preserve the ±2% book filter, but keep a wider session on the same price axis.
+            half_range = float(radius)
+            if trend is not None:
+                far = max(abs(bar.close - price) for bar in trend.realtime_bars)
+                far = max(far, max((abs(v - price) for _, v in trend.average_prices), default=0))
+                half_range = max(half_range, far * 1.04)
+            scale = plot_height / (2 * half_range)
+            spacing = price * scale / 100
+        else:
+            spacing = plot_height / (2 * PRICE_BAND_PERCENT)
         max_size = max(7, math.floor(spacing))
         price_font = self._font(min(config.stock_price_font_size, max_size, max(7, int(margin - 4))),
                                 config.stock_price_bold, config.theme4_price_italic)
         header = self._header_fields(symbol, quote, code, depth, ink, margin, price_font, price_ink)
         count = len(header)
         labels = []
-        content_width = width - 2 * PLOT_EDGE
-        chart_padding = max(3, max(config.chart_line_width, config.average_line_width) / 2 + 1)
-        axis_width = 0
         if have_price:
             upper, lower = reference_prices(price)
             reference_font = self._font(min(config.chart_label_font_size, max_size),
                                         config.stock_price_bold, config.theme4_price_italic)
             labels = [(fmt_price(upper), reference_font), (fmt_price(price), price_font),
                       (fmt_price(lower), reference_font)]
-            # 收起时同样预留坐标轴，点击图表不会重新分配盘口宽度。
-            axis_width = self._price_axis_width(p, labels, content_width)
-        plot_budget = content_width - axis_width - 2 * chart_padding
-        minimum_book_width = max(8, width * .13)
-        lane_units = 1 + CHART_TO_BOOK_WIDTH
-        price_limit = plot_budget - lane_units * minimum_book_width
         header_limit = max(1, width - 2 * HEADER_PADDING - (count - 1) * HEADER_GAP)
 
         def fit_extent(widths):
             return max(sum(widths[:count]) / header_limit,
-                       max(widths[count:], default=0) / max(1, price_limit - 6))
+                       max(widths[count:], default=0) / max(1, price_width - 6))
 
         fonts, widths = self._fit_labels(p, [(text, font) for text, font, _, _ in header] + labels, 1, fit_extent)
-        stretch = self._draw_header(p, header, fonts[:count], widths[:count], left, margin)
+        stretch = self._draw_header(p, header, fonts[:count], widths[:count], left, margin, width)
         drawn = False
         if have_price:
-            value = Decimal(str(price))
-            radius = value * PRICE_BAND_PERCENT / 100
-            low, high = float(value - radius), float(value + radius)
-            levels = [level for level in levels if low <= level.price <= high and level.volume > 0]
-            scale = plot_height / (2 * float(radius))
-
             def y(value):
                 return center - (value - price) * scale
 
             line_ys = (center - spacing, center, center + spacing)
-            label_width = min(max(widths[count:]), math.floor((price_limit - 6) / stretch))
-            price_width = label_width * stretch + 6
-            book_width = (plot_budget - price_width) / lane_units
-            book_edge = PLOT_EDGE if left else width - PLOT_EDGE
+            label_width = min(max(widths[count:]), math.floor((price_width - 6) / stretch))
+            plot_start = PLOT_EDGE if left else PLOT_EDGE + price_width
+            book_edge = plot_start if left else plot_start + plot_width
             book_end = book_edge + (book_width if left else -book_width)
-            price_start = book_end if left else book_end - price_width
+            price_start = plot_start + plot_width if left else PLOT_EDGE + price_width - label_width * stretch - 6
             if levels and config.theme4_depth_opacity > 0:
                 self._draw_book(p, levels, y, book_edge, book_end - book_edge, dark)
                 drawn = True
-            if visible_chart:
-                chart_start = price_start + price_width if left else PLOT_EDGE
-                chart_rect = QRectF(chart_start, margin, content_width - book_width - price_width,
-                                    plot_height)
-                trend = self.trends.get(symbol)
-                if trend is not None and trend.realtime_bars and len(trend.realtime_bars[-1].time) > 16:
-                    self._draw_chart(p, trend, chart_rect, chart_padding, axis_width, ink)
-                else:
-                    p.setFont(self._font(min(config.chart_label_font_size, max_size)))
-                    plot_rect = chart_rect.adjusted(chart_padding, 0, -chart_padding - axis_width, 0)
-                    self._draw_text(p, "等待实时分时", plot_rect, Qt.AlignHCenter, label_ink)
             p.setPen(QPen(rule, .8, Qt.DashLine, Qt.FlatCap))
             for line_y in line_ys:
-                p.drawLine(QPointF(book_edge, line_y), QPointF(book_end, line_y))
+                p.drawLine(QPointF(plot_start, line_y), QPointF(plot_start + plot_width, line_y))
+            if visible_chart:
+                rect = QRectF(plot_start, margin, plot_width, plot_height)
+                if trend is not None:
+                    self._draw_chart(p, trend, rect, y, tdw_height, ink)
+                else:
+                    p.setFont(self._font(min(config.chart_label_font_size, max_size)))
+                    self._draw_text(p, "等待实时分时", rect, Qt.AlignHCenter, label_ink)
             if config.stock_component_visible(symbol, "price"):
                 self._draw_prices(p, labels, fonts[count:], line_ys, price_start + 3, label_width,
                                   stretch, price_ink, left)
@@ -488,18 +562,6 @@ class DockedBook(QWidget):
             if last is None or last[0] is not depth or last[1] != drawn:
                 self._receipts[symbol] = (depth, drawn)
                 self.depth_painted.emit(depth, drawn)
-
-    def _price_axis_width(self, p, labels, content_width):
-        font = self._font(min(self.config.chart_label_font_size, 12))
-        metrics = QFontMetrics(font, p.device())
-        width = max(metrics.horizontalAdvance(label) for label, _ in labels) + PRICE_AXIS_GUTTER
-        limit = math.floor(content_width / 4)
-        if width <= limit:
-            return width
-        font.setPixelSize(7)
-        metrics = QFontMetrics(font, p.device())
-        width = max(metrics.horizontalAdvance(label) for label, _ in labels) + PRICE_AXIS_GUTTER
-        return limit if width <= limit else 0
 
     def _draw_prices(self, p, labels, fonts, line_ys, start, width, stretch, ink, left):
         align = Qt.AlignLeft if left else Qt.AlignRight
@@ -514,7 +576,7 @@ class DockedBook(QWidget):
         p.restore()
 
     def _draw_book(self, p, levels, y, edge, extent, dark):
-        scale = depth_volume_scale(levels)
+        scale = intraday_depth_scale(levels)
         if scale.maximum <= 0:
             return
         hues = {} if self.config.grayscale else {
@@ -525,48 +587,43 @@ class DockedBook(QWidget):
         line_width = self.config.depth_line_width
         opacity = depth_line_opacities(rows, line_width, p.device().devicePixelRatioF())
         for (line_y, level), strength in zip(rows, opacity):
-            fraction = scale.fraction(level.volume)
+            fraction = min(1.0, scale.fraction(level.volume))
             gray = volume_gray(fraction, dark)
-            shade = strength, gray, hues.get(level.side, -1)
-            shades.setdefault(shade, []).append(QLineF(edge, line_y, edge + extent * fraction, line_y))
-        for strength, gray, hue in sorted(shades, key=lambda key: (key[0], -key[1])):
+            overflow = level.volume > scale.maximum
+            shade = strength, gray, hues.get(level.side, -1), overflow
+            # Start at the free tip so the overflow gaps mirror with the dock.
+            shades.setdefault(shade, []).append(QLineF(edge + extent * fraction, line_y, edge, line_y))
+        for shade in sorted(shades, key=lambda key: (key[0], -key[1])):
+            strength, gray, hue, overflow = shade
             if hue < 0:
                 color = QColor(gray, gray, gray)
             else:
                 color = QColor.fromHslF(hue, .82, .2 + .6 * gray / 255)
             color.setAlphaF(self.config.theme4_depth_opacity * strength)
-            p.setPen(QPen(color, line_width, Qt.SolidLine, Qt.FlatCap))
-            p.drawLines(shades[strength, gray, hue])
+            pen = QPen(color, line_width, Qt.SolidLine, Qt.FlatCap)
+            if overflow:
+                unit = min(3.0, abs(extent) / 8) / line_width
+                pen.setDashPattern([unit, unit, unit, unit, abs(extent) / line_width, unit])
+            p.setPen(pen)
+            p.drawLines(shades[shade])
 
-    def _draw_chart(self, p, trend, rect, padding, axis_width, ink):
+    def _draw_chart(self, p, trend, rect, y, tdw_height, ink):
         bars = trend.realtime_bars
         config = self.config
-        chart_width, chart_height = rect.width(), rect.height()
-        tdw_height = round(chart_height / 3)
-        price_height = chart_height - tdw_height
+        plot_width = rect.width()
         p.save()
-        p.translate(rect.left() + padding, rect.top())
-        p.setClipRect(QRectF(-padding, 0, chart_width, chart_height), Qt.IntersectClip)
-        plot_width = chart_width - axis_width - 2 * padding
+        p.translate(rect.left(), 0)
+        p.setClipRect(QRectF(0, rect.top(), plot_width, rect.height() + tdw_height), Qt.IntersectClip)
         line_width = config.chart_line_width
         fractions = [(trading_minute(bar.time[11:]) or 0) / SESSION_MINUTES for bar in bars]
         averages = average_points(trend.average_prices)
         closes = [bar.close for bar in bars]
-        plotted_prices = closes + [price for _, price in averages]
-        low, high = min(plotted_prices), max(plotted_prices)
-        span = high - low
-        half_stroke = max(line_width, config.average_line_width) / 2
-        plot_bottom = price_height - half_stroke
-        scale = (plot_bottom - price_height * .09) / span if span else 0
 
         def session_x(fraction):
             return plot_width * fraction
 
         def x(i):
             return session_x(fractions[i])
-
-        def y(price):
-            return plot_bottom - (price - low) * scale if span else price_height / 2
 
         opacity = config.theme4_depth_opacity
 
@@ -592,30 +649,12 @@ class DockedBook(QWidget):
 
         power, events = tdw.align(trend.tdw_points, (bar.time for bar in bars))
         p.save()
-        p.translate(0, price_height)
+        p.translate(0, rect.bottom())
         guides = tdw_overlay.draw_power_panel(p, power, x, session_x(1), plot_width, tdw_height,
                                                chart_ink, ink, show_caption=False)
         p.restore()
         if config.show_bs_points and guides:
             markers = [(i, tag) for i, _, tag in tdw_overlay.connector_points(events, power, len(bars))]
             for i, tag in tdw_overlay.visible_events(markers, len(bars), x):
-                tdw_overlay.draw_tdw_exit(p, x(i), y(bars[i].close), price_height + guides[tag], chart_ink)
-        if axis_width:
-            axis_font = self._font(min(config.chart_label_font_size, 12))
-            tick_count = min(5, int(price_height / (axis_font.pixelSize() + 7)))
-            ticks = price_ticks(low, high, tick_count)
-            labels = [fmt_price(value) for value in ticks]
-            label_width = axis_width - PRICE_AXIS_GUTTER
-            fonts, _ = self._fit_labels(p, [(label, axis_font) for label in labels], label_width, max)
-            p.setFont(fonts[0])
-            axis_ink = region_text_color(config, ink, "chart")
-            tick_pen = QPen(with_opacity(axis_ink, .45), .8)
-            axis_x = plot_width + padding
-            p.setPen(tick_pen)
-            p.drawLine(QPointF(axis_x, 0), QPointF(axis_x, price_height))
-            for value, label in zip(ticks, labels):
-                cy = y(value)
-                p.setPen(tick_pen)
-                p.drawLine(QPointF(axis_x, cy), QPointF(axis_x + 3, cy))
-                self._draw_text(p, label, QRectF(axis_x + 5, cy - 5, label_width, 10), Qt.AlignRight, axis_ink)
+                tdw_overlay.draw_tdw_exit(p, x(i), y(bars[i].close), rect.bottom() + guides[tag], chart_ink)
         p.restore()
