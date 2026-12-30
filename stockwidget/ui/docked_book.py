@@ -521,7 +521,6 @@ class DockedBook(QWidget):
             "bid": up_color(self.config).hslHueF(), "ask": down_color(self.config).hslHueF(),
         }
         shades = {}
-        markers = []
         rows = [(y(level.price), level) for level in levels]
         line_width = self.config.depth_line_width
         opacity = depth_line_opacities(rows, line_width, p.device().devicePixelRatioF())
@@ -530,8 +529,6 @@ class DockedBook(QWidget):
             gray = volume_gray(fraction, dark)
             shade = strength, gray, hues.get(level.side, -1)
             shades.setdefault(shade, []).append(QLineF(edge, line_y, edge + extent * fraction, line_y))
-            if scale.is_compressed(level.volume):
-                markers.append(QPointF(edge + extent * scale.knee_fraction, line_y))
         for strength, gray, hue in sorted(shades, key=lambda key: (key[0], -key[1])):
             if hue < 0:
                 color = QColor(gray, gray, gray)
@@ -540,11 +537,6 @@ class DockedBook(QWidget):
             color.setAlphaF(self.config.theme4_depth_opacity * strength)
             p.setPen(QPen(color, line_width, Qt.SolidLine, Qt.FlatCap))
             p.drawLines(shades[strength, gray, hue])
-        if markers:
-            ink = QColor("#fafafa" if dark else "#171717")
-            ink.setAlphaF(self.config.theme4_depth_opacity)
-            p.setPen(QPen(ink, 2.0, Qt.SolidLine, Qt.RoundCap))
-            p.drawPoints(markers)
 
     def _draw_chart(self, p, trend, rect, padding, axis_width, ink):
         bars = trend.realtime_bars

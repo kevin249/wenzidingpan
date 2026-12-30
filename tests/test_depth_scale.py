@@ -1,5 +1,4 @@
-"""Adaptive L2 display: keep original book data and geometry, improve tail visibility."""
-import math
+"""L2 line lengths preserve volume ratios across the entire visible book."""
 import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -28,46 +27,31 @@ def book(volumes):
 
 def test_scale_is_linear_for_ordinary_books_and_empty_safe():
     scale = depth_volume_scale(book([10, 20, 30, 90]))
-    assert scale.knee == scale.maximum
+    assert scale.maximum == 90
     assert [scale.fraction(v) for v in (10, 20, 30, 90)] == pytest.approx([1/9, 2/9, 3/9, 1])
     assert depth_volume_scale([]).fraction(1) == 0
     assert depth_volume_scale(book([0, float("nan"), -1])).fraction(1) == 0
     assert depth_volume_scale(book([5])).fraction(5) == 1
 
 
-def test_tail_compression_preserves_exact_ordinary_ratios_and_is_continuous():
-    for max_volume in (1500, 1501, 3000, 4999, 5000, 5001, 100000):
-        levels = book([1, 100, 500, max_volume])
-        scale = depth_volume_scale(levels)
-        fractions = [scale.fraction(level.volume) for level in levels]
-        assert 0 < fractions[0] < fractions[1] < fractions[2] < fractions[3] == 1
-        assert fractions[1] / fractions[0] == pytest.approx(100)
-        assert fractions[2] / fractions[1] == pytest.approx(5)
-        if max_volume > 1500:
-            assert scale.is_compressed(max_volume)
-            assert not scale.is_compressed(500)
-    assert abs(depth_volume_scale(book([100, 300])).fraction(100) -
-               depth_volume_scale(book([100, 300.01])).fraction(100)) < .001
-    assert abs(depth_volume_scale(book([100, 1000])).fraction(100) -
-               depth_volume_scale(book([100, 1000.01])).fraction(100)) < .001
-    extreme = depth_volume_scale(book([4, 3000]))
-    assert extreme.is_compressed(3000)
-    assert extreme.fraction(4) == pytest.approx(.75)
+@pytest.mark.parametrize("maximum", [1500, 1501, 3000, 4999, 5000, 5001, 100000])
+def test_outliers_never_change_relative_line_lengths(maximum):
+    levels = book([1, 100, 500, maximum])
+    scale = depth_volume_scale(levels)
+    assert [scale.fraction(level.volume) for level in levels] == pytest.approx(
+        [1 / maximum, 100 / maximum, 500 / maximum, 1]
+    )
 
 
-def test_dense_book_uses_p99_and_preserves_ordinary_ratios():
+def test_dense_book_uses_one_ratio_even_for_the_largest_orders():
     levels = book([i + 1 for i in range(1599)] + [10000, 50000, 100000])
     scale = depth_volume_scale(levels)
-    assert scale.knee == 1586
-    assert sum(scale.is_compressed(level.volume) for level in levels) == len(levels) // 100
-    assert scale.fraction(500) / scale.fraction(100) == pytest.approx(5)
-    assert scale.fraction(10000) < scale.fraction(50000) < scale.fraction(100000) == 1
-    assert not scale.is_compressed(1000)
-    assert scale.is_compressed(10000)
+    for level in levels:
+        assert scale.fraction(level.volume) == pytest.approx(level.volume / 100000)
 
 
 @pytest.mark.parametrize("theme", ["theme1", "theme2-left", "theme2-right", "theme3", "theme4-left", "theme4-right"])
-def test_extreme_order_does_not_hide_other_levels(app, monkeypatch, theme):
+def test_all_themes_draw_exact_ratios_without_compression_markers(app, monkeypatch, theme):
     levels = book([1, 100, 1000, 100000])
     snapshot = DepthSnapshot("600000", levels, available=True)
     image = QImage(600, 240, QImage.Format_ARGB32_Premultiplied)
@@ -127,14 +111,8 @@ def test_extreme_order_does_not_hide_other_levels(app, monkeypatch, theme):
     widths = sorted(length for _, length in strokes)
     assert len(widths) == 4
     assert len({y for y, _ in strokes}) == 4
-    expected = [span * f for f in (.00075, .075, .75, 1)]
-    if theme.startswith("theme2"):
-        expected = [max(1, v) for v in expected]
-    assert widths == pytest.approx(expected)
-    assert widths[2] / widths[1] == pytest.approx(10)
-    assert widths[1] > span * .07
-    assert len(marks) == 1
-    assert marks[0][1] in {y for y, length in strokes if length == pytest.approx(span)}
+    assert widths == pytest.approx([span * f for f in (.00001, .001, .01, 1)])
+    assert not marks
     assert max(widths) == pytest.approx(span)
     assert tuple(level.volume for level in snapshot.levels) == (1, 100, 1000, 100000)
     widget.close()

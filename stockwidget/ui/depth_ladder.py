@@ -585,16 +585,12 @@ class DepthLadder(SizedWidget):
         painter.setRenderHint(QPainter.Antialiasing, True)
         opacity = depth_line_opacities(rows, self._config.depth_line_width, painter.device().devicePixelRatioF())
         for (y, level), strength in sorted(zip(rows, opacity), key=lambda item: (item[1], -item[0][1].volume)):
-            length = max(1.0, span * scale.fraction(level.volume))
+            length = span * scale.fraction(level.volume)
             color = self._paint_color(bid_color if level.side == "bid" else ask_color, DEPTH_ALPHA)
             color.setAlphaF(color.alphaF() * strength)
             painter.setPen(QPen(color, self._config.depth_line_width, Qt.SolidLine, Qt.FlatCap))
             edge = layout.axis_x + length if layout.mirror else layout.axis_x - length
             painter.drawLine(QPointF(layout.axis_x, y), QPointF(edge, y))
-            if scale.is_compressed(level.volume):
-                marker = span * scale.knee_fraction * (1 if layout.mirror else -1)
-                painter.setPen(QPen(self._text_color(ANNOTATION_COLOR), 2.0, Qt.SolidLine, Qt.RoundCap))
-                painter.drawPoint(QPointF(layout.axis_x + marker, y))
         painter.restore()
 
     # ------------------------------------------------------------ 绘制：价格与虚线

@@ -7,51 +7,25 @@ from dataclasses import dataclass
 from ..mcp_depth import DepthLevel
 
 
-DEPTH_SCALE_TOOLTIP = "普通挂单严格按数量线性比例绘制；有圆点标记的超大挂单仅尾段压缩，原始数量不变。"
+DEPTH_SCALE_TOOLTIP = "买卖双方共用同一比例，横线长度与该价位挂单量成正比。"
 
 
 @dataclass(frozen=True)
 class DepthVolumeScale:
-    """Single or two-segment linear scale; proportional within the ordinary segment."""
+    """One linear scale shared by both sides of the visible book."""
 
     maximum: float
-    knee: float = 0.0
-    knee_fraction: float = 1.0
 
     def fraction(self, volume: float) -> float:
         if self.maximum <= 0 or not math.isfinite(volume) or volume <= 0:
             return 0.0
-        if self.knee >= self.maximum or volume <= self.knee:
-            return min(1.0, self.knee_fraction * volume / (self.knee or self.maximum))
-        tail_fraction = (volume - self.knee) / (self.maximum - self.knee)
-        return min(1.0, self.knee_fraction + (1.0 - self.knee_fraction) * tail_fraction)
-
-    def is_compressed(self, volume: float) -> bool:
-        return self.knee < self.maximum and volume > self.knee
+        return volume / self.maximum
 
 
 def depth_volume_scale(levels) -> DepthVolumeScale:
-    """Use the P99 knee excluding at most the largest 1% of orders
-    (one extreme in a book with fewer than 100 levels).
-
-    Below 3x the knee the entire book stays linear. From 3x to 10x,
-    smoothly move the knee to 75% of the width. All quantities below it
-    keep exact linear ratios; only the extreme upper tail has a new slope.
-    Both sides share the same knee and maximum, and no bar is clipped.
-    """
-    volumes = sorted(level.volume for level in levels
-                     if math.isfinite(level.volume) and level.volume > 0)
-    if not volumes:
-        return DepthVolumeScale(0.0)
-    maximum = volumes[-1]
-    tail_count = max(1, len(volumes) // 100)
-    knee = volumes[max(0, len(volumes) - 1 - tail_count)]
-    ratio = maximum / knee
-    if ratio <= 3.0:
-        return DepthVolumeScale(maximum, maximum)
-    weight = min(1.0, (ratio - 3.0) / 7.0)
-    pivot = (1.0 - weight) * (knee / maximum) + weight * .75
-    return DepthVolumeScale(maximum, knee, pivot)
+    maximum = max((level.volume for level in levels
+                   if math.isfinite(level.volume) and level.volume > 0), default=0.0)
+    return DepthVolumeScale(maximum)
 
 
 def depth_rows(levels, top: float, bottom: float, *, center_gap: float = 0.0):
