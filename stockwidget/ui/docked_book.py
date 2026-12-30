@@ -15,6 +15,7 @@ from ..mcp_depth import depth_is_stale, depth_time_label
 from ..providers.base import Quote
 from ..symbols import classify
 from . import tdw_overlay
+from .depth_layout import DEPTH_SCALE_TOOLTIP, depth_volume_scale
 from .theme import (
     configured_text_color, direction_color, down_color, fmt_money, fmt_price,
     make_font, region_text_color, up_color, with_opacity,
@@ -72,6 +73,7 @@ class DockedBook(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.config = Config()
+        self.setToolTip(DEPTH_SCALE_TOOLTIP)
         self.quotes = {}
         self.depths = {}
         self.trends = {}
@@ -512,15 +514,15 @@ class DockedBook(QWidget):
         p.restore()
 
     def _draw_book(self, p, levels, y, edge, extent, dark):
-        peak = max(level.volume for level in levels)
-        if peak <= 0:
+        scale = depth_volume_scale(levels)
+        if scale.maximum <= 0:
             return
         hues = {} if self.config.grayscale else {
             "bid": up_color(self.config).hslHueF(), "ask": down_color(self.config).hslHueF(),
         }
         shades = {}
         for level in levels:
-            fraction = level.volume / peak
+            fraction = scale.fraction(level.volume)
             gray = volume_gray(fraction, dark)
             line_y = y(level.price)
             shade = gray, hues.get(level.side, -1)

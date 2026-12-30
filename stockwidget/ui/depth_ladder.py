@@ -52,7 +52,7 @@ from .theme import region_text_color
 from . import tdw_overlay
 from .price_scale import PriceScale
 from .price_labels import draw_price_labels
-from .depth_layout import depth_rows
+from .depth_layout import DEPTH_SCALE_TOOLTIP, depth_rows, depth_volume_scale
 from .sizing import SizedWidget
 from .sparkline import ANNOTATION_COLOR
 from .sparkline import BUY_COLOR as BS_BUY_COLOR
@@ -287,7 +287,7 @@ class DepthLadder(SizedWidget):
             if self._config.theme2_always_expanded
             else "点击价格列展开/收起K线｜展开后点K线切换分时与日K"
         )
-        self.setToolTip(f"盘口：{mode}｜{interaction}")
+        self.setToolTip(f"盘口：{mode}｜{interaction}\n{DEPTH_SCALE_TOOLTIP}")
 
     def _depth_error_active(self) -> bool:
         return bool(
@@ -577,14 +577,14 @@ class DepthLadder(SizedWidget):
         rows = depth_rows(snapshot.levels, top, bottom, center_gap=LEVEL_GAP)
         if not rows:
             return
-        maximum = max(level.volume for _, level in rows)
+        scale = depth_volume_scale(level for _, level in rows)
         painter.setPen(QPen(self._paint_color(AXIS_COLOR, AXIS_ALPHA), 1.0))
         painter.drawLine(round(layout.axis_x), round(top), round(layout.axis_x), round(bottom))
         bid_color, ask_color = book_colors(self._config)
         painter.save()
         painter.setRenderHint(QPainter.Antialiasing, True)
         for y, level in sorted(rows, key=lambda item: item[1].volume, reverse=True):
-            length = max(1.0, span * level.volume / maximum)
+            length = max(1.0, span * scale.fraction(level.volume))
             color = self._paint_color(bid_color if level.side == "bid" else ask_color, DEPTH_ALPHA)
             painter.setPen(QPen(color, self._config.depth_line_width, Qt.SolidLine, Qt.FlatCap))
             edge = layout.axis_x + length if layout.mirror else layout.axis_x - length
