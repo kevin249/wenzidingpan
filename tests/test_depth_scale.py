@@ -164,3 +164,34 @@ def test_intraday_overflow_dashes_only_on_the_distant_order(app, ratio):
     assert all(visible(x, 30.5) for x in range(80, 238))
     assert not visible(112, 130.5) and visible(114, 130.5)
     chart.close()
+
+
+@pytest.mark.parametrize("extent", [200, -200])
+@pytest.mark.parametrize("ratio", [1, 1.5, 2])
+@pytest.mark.parametrize("grayscale", [True, False])
+def test_theme4_clips_only_the_outlier_at_the_free_tip(app, extent, ratio, grayscale):
+    panel = DockedBook()
+    panel.config = Config(display_theme="theme4", grayscale=grayscale, depth_line_width=1)
+    levels = (DepthLevel("bid", 190, 2496), DepthLevel("bid", 193.02, 540),
+              DepthLevel("ask", 196, 504),
+              *(DepthLevel("ask", 194 + i / 100, 5) for i in range(17)))
+    image = QImage(int(240 * ratio), int(200 * ratio), QImage.Format_ARGB32_Premultiplied)
+    image.fill(Qt.transparent)
+    image.setDevicePixelRatio(ratio)
+    edge = 20 if extent > 0 else 220
+    with QPainter(image) as painter:
+        painter.setRenderHint(QPainter.Antialiasing)
+        panel._draw_book(painter, levels, lambda price: 180.5 - (price - 190) * 25,
+                         edge, extent, False)
+
+    def visible(distance, y):
+        x = edge + (distance if extent > 0 else -distance)
+        return image.pixelColor(int(x * ratio), int(y * ratio)).alpha() > 0
+
+    assert [visible(d, 180.5) for d in (1, 187, 190, 193, 196, 199, 202)] == [
+        True, True, False, True, False, True, False]
+    # Both sides use the same scale: 540 lots span 160 px, 504 lots span 149.33 px.
+    assert all(visible(d, 105) for d in range(1, 160))
+    assert not visible(162, 105)
+    assert visible(148, 30.5) and not visible(151, 30.5)
+    panel.close()

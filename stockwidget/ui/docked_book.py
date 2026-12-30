@@ -15,7 +15,7 @@ from ..mcp_depth import depth_is_stale, depth_time_label
 from ..providers.base import Quote
 from ..symbols import classify
 from . import tdw_overlay
-from .depth_layout import DEPTH_SCALE_TOOLTIP, depth_line_opacities, depth_volume_scale
+from .depth_layout import depth_line_opacities, intraday_depth_scale
 from .theme import (
     configured_text_color, direction_color, down_color, fmt_money, fmt_price,
     make_font, region_text_color, up_color, with_opacity,
@@ -73,7 +73,7 @@ class DockedBook(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.config = Config()
-        self.setToolTip(DEPTH_SCALE_TOOLTIP)
+        self.setToolTip("买卖挂单共用线性比例。末端带短虚线的挂单量超出显示宽度。")
         self.quotes = {}
         self.depths = {}
         self.trends = {}
@@ -514,7 +514,7 @@ class DockedBook(QWidget):
         p.restore()
 
     def _draw_book(self, p, levels, y, edge, extent, dark):
-        scale = depth_volume_scale(levels)
+        scale = intraday_depth_scale(levels)
         if scale.maximum <= 0:
             return
         hues = {} if self.config.grayscale else {
@@ -525,18 +525,25 @@ class DockedBook(QWidget):
         line_width = self.config.depth_line_width
         opacity = depth_line_opacities(rows, line_width, p.device().devicePixelRatioF())
         for (line_y, level), strength in zip(rows, opacity):
-            fraction = scale.fraction(level.volume)
+            fraction = min(1.0, scale.fraction(level.volume))
             gray = volume_gray(fraction, dark)
-            shade = strength, gray, hues.get(level.side, -1)
-            shades.setdefault(shade, []).append(QLineF(edge, line_y, edge + extent * fraction, line_y))
-        for strength, gray, hue in sorted(shades, key=lambda key: (key[0], -key[1])):
+            overflow = level.volume > scale.maximum
+            shade = strength, gray, hues.get(level.side, -1), overflow
+            # Start at the free tip so the overflow gaps mirror with the dock.
+            shades.setdefault(shade, []).append(QLineF(edge + extent * fraction, line_y, edge, line_y))
+        for shade in sorted(shades, key=lambda key: (key[0], -key[1])):
+            strength, gray, hue, overflow = shade
             if hue < 0:
                 color = QColor(gray, gray, gray)
             else:
                 color = QColor.fromHslF(hue, .82, .2 + .6 * gray / 255)
             color.setAlphaF(self.config.theme4_depth_opacity * strength)
-            p.setPen(QPen(color, line_width, Qt.SolidLine, Qt.FlatCap))
-            p.drawLines(shades[strength, gray, hue])
+            pen = QPen(color, line_width, Qt.SolidLine, Qt.FlatCap)
+            if overflow:
+                unit = min(3.0, abs(extent) / 8) / line_width
+                pen.setDashPattern([unit, unit, unit, unit, abs(extent) / line_width, unit])
+            p.setPen(pen)
+            p.drawLines(shades[shade])
 
     def _draw_chart(self, p, trend, rect, padding, axis_width, ink):
         bars = trend.realtime_bars
