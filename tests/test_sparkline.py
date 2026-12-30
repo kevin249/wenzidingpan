@@ -18,6 +18,7 @@ from stockwidget.mcp_depth import DepthLevel, DepthSnapshot
 from stockwidget.kline import Bar
 from stockwidget.ui.sparkline import (
     BUY_COLOR,
+    DEPTH_ASK_COLOR,
     DEPTH_BID_COLOR,
     SELL_COLOR,
     TRADED_VOLUME_COLOR,
@@ -319,7 +320,10 @@ def test_thousand_depth_is_drawn_inside_the_chart_right_edge(app):
         )
     )
     widget.resize(WIDTH, HEIGHT)
-    image = widget.grab().toImage()
+    # Compare the actual foreground colour independently of the desktop behind it.
+    image = QImage(widget.size(), QImage.Format_ARGB32_Premultiplied)
+    image.fill(Qt.transparent)
+    widget.render(image, QPoint(), QRegion(), QWidget.DrawChildren)
 
     red_pixels = 0
     for y in range(image.height()):
@@ -803,7 +807,7 @@ def test_theme3_book_keeps_ordinary_volume_ratios_with_extreme_order(app, monkey
     chart.close()
 
 
-def test_theme3_marks_live_book_changes_without_stretching_bars(app, monkeypatch):
+def test_theme3_refresh_preserves_line_weight_and_quantity_ratio(app, monkeypatch):
     from PySide6.QtGui import QPainter
     chart = Sparkline()
     chart.resize(400, 200)
@@ -815,26 +819,57 @@ def test_theme3_marks_live_book_changes_without_stretching_bars(app, monkeypatch
     chart.set_depth(DepthSnapshot('603986', available=True, levels=(
         DepthLevel('bid', 242.3, 4), DepthLevel('ask', 242.5, 3000)),
         received_at=time.time()))
-    captions, changed_widths, original_widths = [], [], []
+    captions, lines = [], {}
     original_text, original_line = QPainter.drawText, QPainter.drawLine
     def record_text(painter, *args):
         captions.append(str(args[-1]))
         return original_text(painter, *args)
     def record_line(painter, *args):
-        if painter.pen().widthF() == 1.25:
-            changed_widths.append(abs(args[1].x() - args[0].x()))
-        if (painter.pen().widthF() == chart._depth_line_width
-                and args[0].y() == args[1].y()
-                and 100 < abs(args[1].x() - args[0].x()) < 200):
-            original_widths.append(abs(args[1].x() - args[0].x()))
+        pen = painter.pen()
+        if pen.color() in (DEPTH_BID_COLOR, DEPTH_ASK_COLOR):
+            assert pen.widthF() == chart._depth_line_width
+            lines[pen.color().name()] = abs(args[1].x() - args[0].x())
         return original_line(painter, *args)
     monkeypatch.setattr(QPainter, 'drawText', record_text)
     monkeypatch.setattr(QPainter, 'drawLine', record_line)
     chart.grab()
     assert any(len(s) == 8 and s[2] == ':' and s[5] == ':' for s in captions)
     assert not any('L2 ' in s or '窗内' in s or '变2档' in s for s in captions)
-    assert len(changed_widths) == len(original_widths) == 1
-    assert changed_widths[0] / original_widths[0] == pytest.approx(4 / 3000)
+    assert lines[DEPTH_BID_COLOR.name()] / lines[DEPTH_ASK_COLOR.name()] == pytest.approx(4 / 3000)
+    chart.close()
+
+
+@pytest.mark.parametrize("ratio", [1, 1.5, 2])
+@pytest.mark.parametrize("scheme", ["cn", "us"])
+def test_depth_overlay_keeps_light_colours_even_when_levels_overlap(app, ratio, scheme):
+    from PySide6.QtGui import QPainter
+    chart = Sparkline()
+    chart.set_card_style(True, scheme=scheme)
+    chart.set_display_options(depth_line_width=1)
+    chart.set_depth(DepthSnapshot("603986", available=True, levels=(
+        DepthLevel("bid", 10, 100),
+        *(DepthLevel("ask", 11 + i / 10000, 200) for i in range(100)),
+    )))
+    image = QImage(int(200 * ratio), int(120 * ratio), QImage.Format_ARGB32_Premultiplied)
+    image.setDevicePixelRatio(ratio)
+    image.fill(Qt.transparent)
+    with QPainter(image) as painter:
+        chart._draw_depth(painter, 200, 120, lambda price: 80.5 - 40 * (price - 10), 100)
+        assert painter.opacity() == 1
+
+    def pixel(x, y):
+        return image.pixelColor(int(x * ratio), int(y * ratio))
+
+    ask = pixel(120, 40.5)
+    bid = pixel(160, 80.5)
+    assert (ask.green() > ask.red()) == (scheme == "cn")
+    assert (bid.red() > bid.green()) == (scheme == "cn")
+    assert 100 <= ask.alpha() <= 160
+    assert 80 <= bid.alpha() <= 160
+    assert pixel(120, 80.5).alpha() == 0  # half the ask quantity
+    assert pixel(198, 80.5).alpha() > 0
+    assert pixel(198, 40.5).alpha() > 0
+    assert pixel(198, 60).alpha() == 0
     chart.close()
 
 

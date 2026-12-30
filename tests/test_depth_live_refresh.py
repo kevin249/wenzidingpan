@@ -63,7 +63,7 @@ class Session:
             'symbol': '603986.SH', 'available': True, 'verified': True,
             'service_ready': True, 'distribution_ready': True,
             'method': 'active_protocol_0559', 'full_depth_verified': False,
-            'levels': [{'side': 'bid', 'price': 10, 'volume': count * 100},
+            'levels': [{'side': 'bid', 'price': 9.95, 'volume': count * 100},
                        {'side': 'ask', 'price': 10.1, 'volume': 1000}],
         })
 mcp_depth.httpx2.AsyncClient = client
@@ -80,6 +80,8 @@ with tempfile.TemporaryDirectory() as directory:
     app.window._sync_rows([Quote.from_prices('603986', 'test', 10, 10)])
     app.window.show()
     row = app.window._rows['603986']
+    # Keep both sides on the visible price axis. A lone bid always occupies full width.
+    row.sparkline.set_series([9.80, 10.20, 10.00])
     images, volumes, errors, painted = [], [], [], []
     app.window.depth_painted.connect(lambda snapshot, shown: painted.append(snapshot) if shown else None)
     sys.excepthook = lambda *args: errors.append(str(args[1]))
@@ -88,7 +90,10 @@ with tempfile.TemporaryDirectory() as directory:
         snapshot = painted[-1] if painted else None
         if snapshot and (not volumes or snapshot.levels[0].volume != volumes[-1]):
             volumes.append(snapshot.levels[0].volume)
-            images.append(app.window.grab().toImage())
+            # Exclude header and changing timestamp from frame comparisons.
+            plot = row.sparkline.rect().adjusted(0, 30, 0, 0)
+            plot.moveTopLeft(row.sparkline.mapTo(app.window, plot.topLeft()))
+            images.append(app.window.grab(plot).toImage())
         if len(volumes) >= 3 and bs_started.is_set():
             timer.stop()
             app.quit()
