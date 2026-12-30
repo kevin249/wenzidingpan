@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 
 from ..config import THEME4_MAX_WIDTH, THEME4_MIN_WIDTH, Bounds, Config
 from ..desktop import keep_visible_when_inactive
-from ..mcp_depth import DepthSnapshot
+from ..mcp_depth import DepthSnapshot, prefer_closing_book
 from ..poller import Snapshot
 from ..symbols import classify
 from .depth_ladder import DepthLadder
@@ -750,6 +750,9 @@ class TickerWindow(QWidget):
             self._sync_rows(quotes, snapshot.trends)
 
     def update_depth(self, snapshot: DepthSnapshot) -> None:
+        if (self._config.display_theme == "theme4"
+                and prefer_closing_book(self._depths.get(snapshot.symbol), snapshot)):
+            return
         self._depths[snapshot.symbol] = snapshot
         if self._config.display_theme == "theme4":
             self.docked_book.depth_changed(snapshot.symbol)

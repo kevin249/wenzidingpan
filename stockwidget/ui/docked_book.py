@@ -23,7 +23,6 @@ from .theme import (
 from .time_axis import SESSION_MINUTES, average_points, trading_minute
 
 
-SINGLE_STOCK_PLOT_MARGIN = 42
 PLOT_EDGE = 4
 CHART_TO_BOOK_WIDTH = 2
 PRICE_BAND_PERCENT = 2
@@ -207,14 +206,8 @@ class DockedBook(QWidget):
     def percent_spacing(self):
         return (self.config.stock_price_font_size + self.config.chart_label_font_size) / 2 + 6
 
-    def _preferred_plot_margin(self):
-        margin = self._label_margin()
-        if len(self.config.symbols) <= 1:
-            return max(SINGLE_STOCK_PLOT_MARGIN, margin)
-        return margin
-
     def _plot_margin(self, height):
-        return min(self._preferred_plot_margin(), height * HEADER_HEIGHT_FRACTION)
+        return min(self._label_margin(), height * HEADER_HEIGHT_FRACTION)
 
     def _plot_bottom_inset(self, top):
         if len(self.config.symbols) <= 1:
@@ -223,10 +216,10 @@ class DockedBook(QWidget):
         return math.ceil(self.config.depth_line_width / 2)
 
     def _preferred_row_height(self):
-        margin = self._preferred_plot_margin()
+        margin = self._label_margin()
         return math.ceil(max(
             margin + self._plot_bottom_inset(margin) + 2 * PRICE_BAND_PERCENT * self.percent_spacing(),
-            self._label_margin() / HEADER_HEIGHT_FRACTION,
+            margin / HEADER_HEIGHT_FRACTION,
         ))
 
     def _base_row_height(self):
@@ -248,7 +241,7 @@ class DockedBook(QWidget):
     def _label_margin(self):
         config = self.config
         return max(config.stock_name_font_size, config.stock_price_font_size, config.stock_percent_font_size,
-                   config.chart_label_font_size, config.dark_trade_font_size) + 9
+                   config.dark_trade_font_size) + 2
 
     def visible_symbols(self):
         first = min(self.first, self._last_first())
@@ -382,7 +375,7 @@ class DockedBook(QWidget):
             for font, size in zip(fonts, base_sizes):
                 font.setPixelSize(max(7, round(size * scale)))
 
-    def _draw_text(self, p, text, rect, align, ink, *, shadow=False):
+    def _draw_text(self, p, text, rect, align, ink, *, shadow=False, bottom_align=False):
         if ink.alpha() == 0:
             return
         metrics = p.fontMetrics()
@@ -395,7 +388,13 @@ class DockedBook(QWidget):
             x = rect.right() - width
         elif align == Qt.AlignHCenter:
             x = rect.center().x() - width / 2
-        baseline = QPointF(x, rect.center().y() + (metrics.ascent() - metrics.descent()) / 2)
+        if bottom_align:
+            # Use the visible glyphs, excluding the empty descent below the name.
+            clearance = math.ceil(self.config.depth_line_width / 2) + (2 if shadow else 0)
+            y = rect.bottom() - clearance - (metrics.tightBoundingRect(text).bottom() + 1)
+        else:
+            y = rect.center().y() + (metrics.ascent() - metrics.descent()) / 2
+        baseline = QPointF(x, y)
         if shadow:
             glyphs = QPainterPath()
             glyphs.addText(baseline + QPointF(1.7, 1.7), p.font(), text)
@@ -405,7 +404,7 @@ class DockedBook(QWidget):
 
     def _header_fields(self, symbol, quote, code, depth, ink, margin, price_font, price_ink):
         config = self.config
-        max_size = max(7, int(margin - 4))
+        max_size = max(7, int(margin - 2))
         fields = []
         if config.stock_component_visible(symbol, "name") and quote.name and quote.name not in (symbol, code):
             fields.append((quote.name, self._font(min(config.stock_name_font_size, max_size), config.stock_name_bold,
@@ -439,7 +438,8 @@ class DockedBook(QWidget):
         x = 0
         for (text, _, color, shadow), font, width in zip(fields, fonts, widths):
             p.setFont(font)
-            self._draw_text(p, text, QRectF(x, 2, width, margin - 4), Qt.AlignLeft, color, shadow=shadow)
+            self._draw_text(p, text, QRectF(x, 0, width, margin), Qt.AlignLeft, color,
+                            shadow=shadow, bottom_align=True)
             x += width + HEADER_GAP
         p.restore()
         return stretch
@@ -507,7 +507,7 @@ class DockedBook(QWidget):
         else:
             spacing = plot_height / (2 * PRICE_BAND_PERCENT)
         max_size = max(7, math.floor(spacing))
-        price_font = self._font(min(config.stock_price_font_size, max_size, max(7, int(margin - 4))),
+        price_font = self._font(min(config.stock_price_font_size, max_size, max(7, int(margin - 2))),
                                 config.stock_price_bold, config.theme4_price_italic)
         header = self._header_fields(symbol, quote, code, depth, ink, margin, price_font, price_ink)
         count = len(header)

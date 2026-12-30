@@ -734,3 +734,53 @@ def test_closed_market_can_display_last_session_without_claiming_new_sample():
     }, received_at=now)
     assert not mcp_depth.depth_is_stale(snapshot, now)
     assert mcp_depth.depth_time_label(snapshot) == '采样 15:00:00'
+
+
+def test_theme4_closing_query_is_once_daily_and_manual_refresh_is_allowed():
+    from datetime import datetime
+    from dataclasses import replace
+    cfg = Config(display_theme='theme4', symbols=['603986'], mcp_api_key='test',
+                 mcp_realtime_url='http://127.0.0.1:8802/mcp')
+    poller = mcp_depth.McpDepthPoller(cfg, sync_bs=False)
+    now = datetime.fromisoformat('2026-11-09T15:00:01+08:00')
+    assert not poller._closing_query_due(cfg, False, now.replace(hour=12))
+    assert not poller._closing_query_due(cfg, False, now.replace(second=0))
+    assert not poller._closing_query_due(replace(cfg, display_theme='theme3'), True, now)
+    assert not mcp_depth.McpBsPoller(cfg)._closing_query_due(cfg, True, now)
+    assert poller._closing_query_due(cfg, False, now)
+    assert not poller._closing_query_due(cfg, False, now.replace(hour=16))
+    assert poller._closing_query_due(cfg, True, now.replace(hour=16))
+    assert poller._closing_query_due(cfg, False, now.replace(day=10))
+    assert not poller._closing_query_due(cfg, False, now.replace(day=14))
+
+
+def test_theme4_can_receive_closing_depth_without_realtime_connection(monkeypatch):
+    from datetime import datetime
+
+    class AfterClose(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 11, 9, 16, 0, tzinfo=tz)
+
+    monkeypatch.setattr(mcp_depth, 'datetime', AfterClose)
+    cfg = Config(display_theme='theme4', symbols=['603986'], mcp_api_key='test',
+                 mcp_realtime_url='http://127.0.0.1:8802/mcp')
+    worker = mcp_depth.McpDepthPoller(cfg, sync_bs=False)
+    delivered = []
+    worker.depth_ready.connect(delivered.append)
+    full = parse_depth_payload('603986', {
+        'available': True, 'full_depth_verified': True, 'levels': _levels(20),
+        'source_at': '2026-11-09T15:00:00+08:00',
+    })
+
+    async def cycle(config, **kwargs):
+        assert kwargs == dict(fetch_depth=True, force_depth=True, fetch_bs=False)
+        worker._publish_depth('603986', full, 1, closing_query=True)
+        worker.stop()
+        return True
+
+    monkeypatch.setattr(worker, '_fetch_cycle', cycle)
+    monkeypatch.setattr(worker._wake, 'wait', lambda *_: worker.stop())
+    worker.run()
+    assert delivered == [full]
+    assert not worker._depth_modes

@@ -15,7 +15,9 @@ from mcp.client.streamable_http import streamable_http_client
 from PySide6.QtCore import QThread, Signal
 
 from .config import Config
-from .market_hours import SHANGHAI_TZ, OFF_HOURS_WAKE_SECONDS, is_a_share_active_time, active_updates_allowed
+from .market_hours import (
+    AFTERNOON_END, SHANGHAI_TZ, OFF_HOURS_WAKE_SECONDS, is_a_share_active_time, active_updates_allowed,
+)
 from .mcp_bs import record_volatility_bs
 from .mcp_notifications import (
     REQUEST_TIMEOUT_SECONDS, SSE_TIMEOUT, _api_key, _bounded, _describe_error, _tool_payload,
@@ -92,6 +94,21 @@ def depth_is_stale(snapshot: DepthSnapshot, now: float | None = None, *,
         return False
     sampled = depth_sample_time(snapshot)
     return bool(sampled and current - sampled > DEPTH_MAX_AGE_SECONDS)
+
+
+def prefer_closing_book(previous: DepthSnapshot | None, incoming: DepthSnapshot) -> bool:
+    """Keep a same-session closing book when a late push or a weaker query arrives."""
+    if not (previous and previous.available and previous.full_depth and previous.levels):
+        return False
+    now = datetime.fromtimestamp(time.time(), SHANGHAI_TZ)
+    if now.time() <= AFTERNOON_END:
+        return False
+    sampled = depth_sample_time(previous)
+    closing = datetime.combine(now.date(), AFTERNOON_END, SHANGHAI_TZ).timestamp()
+    if not closing - DEPTH_MAX_AGE_SECONDS <= sampled <= now.timestamp():
+        return False
+    return (not incoming.available or not incoming.full_depth or not incoming.levels
+            or depth_sample_time(incoming) < sampled)
 
 
 def depth_time_label(snapshot: DepthSnapshot) -> str:
@@ -373,6 +390,7 @@ class McpDepthPoller(QThread):
         self._bs_explicit = False
         self._bs_sync_ok = True
         self._last_status = ""
+        self._closing_date = None
         self._last_bs_fetch_at = 0.0
         self._bs_retry_at = 0.0
         self._bs_retry_pending = False
@@ -465,6 +483,18 @@ class McpDepthPoller(QThread):
         allowed = bool(explicit or config.debug_mode or is_a_share_active_time(now))
         return bool(allowed and (explicit or elapsed >= BS_POLL_SECONDS))
 
+    def _closing_query_due(self, config, explicit, now):
+        """One Theme 4 snapshot after the close, also on startup or manual refresh."""
+        if (config.display_theme != "theme4" or not self._depth_enabled(config)
+                or not config.symbols or not _api_key(config) or not config.mcp_url
+                or realtime_url(config) == config.mcp_url.strip()
+                or now.time() <= AFTERNOON_END or (now.weekday() >= 5 and not explicit)):
+            return False
+        if not explicit and self._closing_date == now.date():
+            return False
+        self._closing_date = now.date()
+        return True
+
     def run(self) -> None:  # noqa: D102
         while not self._stopping.is_set():
             with self._lock:
@@ -475,17 +505,20 @@ class McpDepthPoller(QThread):
                 self._explicit = False
                 bs_explicit, self._bs_explicit = self._bs_explicit, False
 
-            if not self._enabled(config):
+            closing = self._closing_query_due(config, explicit, datetime.now(SHANGHAI_TZ))
+            if not closing and not self._enabled(config):
+                # In realtime mode wait locally for the close, without polling the query server.
+                watch_close = config.display_theme == "theme4" and self._depth_enabled(config)
                 self._emit_status("已关闭")
-                self._wake.wait(3600)
+                self._wake.wait(OFF_HOURS_WAKE_SECONDS if watch_close else 3600)
                 continue
 
-            fetch_depth = self._depth_enabled(config) and self._should_poll(config, explicit)
+            fetch_depth = self._depth_enabled(config) and self._should_poll(config, explicit or closing)
             started = time.monotonic()
             retry_due = self._bs_retry_pending and started >= self._bs_retry_at
             bs_allowed = bool(explicit or bs_explicit or self._bs_retry_pending
                               or active_updates_allowed(config.debug_mode))
-            fetch_bs = self._sync_bs and self._should_fetch_bs(
+            fetch_bs = self._sync_bs and not realtime_url(config) and self._should_fetch_bs(
                 config, explicit or bs_explicit or retry_due, started - self._last_bs_fetch_at
             )
             if not fetch_depth and not fetch_bs:
@@ -507,7 +540,7 @@ class McpDepthPoller(QThread):
                 all_full_depth = asyncio.run(self._connection.run(
                     lambda: self._fetch_cycle(
                         config, fetch_bs=fetch_bs, fetch_depth=fetch_depth,
-                        force_depth=explicit,
+                        force_depth=explicit or closing,
                     ), self._stopping, self._changed,
                 ))
                 if fetch_bs:
@@ -518,6 +551,7 @@ class McpDepthPoller(QThread):
                 if not self._stopping.is_set():
                     self._emit_status(
                         f"B/S 同步失败 · {BS_RETRY_SECONDS:g} 秒后重试" if not self._bs_sync_ok
+                        else "收盘盘口查询完成" if closing
                         else _status_text(all_full_depth) if fetch_depth
                         else "已连接 · B/S 同步"
                     )
@@ -525,6 +559,9 @@ class McpDepthPoller(QThread):
                 if self._stopping.is_set():
                     break
                 if isinstance(exc, asyncio.CancelledError) and self._changed.is_set():
+                    continue
+                if closing:
+                    self._emit_status(f"收盘盘口查询失败：{_describe_error(exc)}")
                     continue
                 self._emit_status(f"MCP 读取失败：{_describe_error(exc)} · 5 秒后重试")
                 # Finish the interrupted explicit request even outside trading hours.
@@ -641,7 +678,8 @@ class McpDepthPoller(QThread):
                                 await asyncio.sleep(delay)
                             snapshot = await _fetch_depth_with_fallback(session, symbol.code)
                             last_depth_finished_at = time.monotonic()
-                            self._publish_depth(symbol.code, snapshot, last_depth_finished_at)
+                            self._publish_depth(symbol.code, snapshot, last_depth_finished_at,
+                                                closing_query=bool(realtime_url(config)))
 
         # 未抓过的股票也视为未恢复；它们会在下一轮立刻到期。
         return bool(valid_codes) and all(
@@ -653,9 +691,15 @@ class McpDepthPoller(QThread):
             if not realtime_url(self._config):
                 record_volatility_bs(payload)
 
-    def _publish_depth(self, code, snapshot, finished_at):
+    def _publish_depth(self, code, snapshot, finished_at, *, closing_query=False):
         with self._lock:
+            if self._changed.is_set() or self._stopping.is_set():
+                return
             if realtime_url(self._config):
+                # Never replace a live subscription with a late legacy response.
+                if (closing_query and self._config.display_theme == "theme4" and snapshot.full_depth
+                        and datetime.now(SHANGHAI_TZ).time() > AFTERNOON_END):
+                    self.depth_ready.emit(snapshot)
                 return
             self._depth_modes[code] = snapshot.depth_mode
             display, cached_full, failures = _merge_depth_state(
