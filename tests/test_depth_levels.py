@@ -99,3 +99,28 @@ def test_depth_renders_before_candles_arrive(app, monkeypatch, book, card):
     assert not widget.points
     widget.grab()
     assert calls == [True]
+
+
+def test_crowded_lines_keep_each_sides_peak_and_sparse_levels():
+    from stockwidget.mcp_depth import DepthLevel
+    from stockwidget.ui.depth_layout import depth_line_opacities
+
+    rows = [(50.1, DepthLevel("bid", 10, 100)),
+            (50.4, DepthLevel("bid", 9.99, 900)),
+            (49.9, DepthLevel("ask", 10.01, 50)),
+            (56.0, DepthLevel("bid", 9.98, 1))]
+    strengths = depth_line_opacities(rows, .8, 1)
+    assert 0 < strengths[0] <= .25
+    assert strengths[1:] == [1, 1, 1]
+    assert depth_line_opacities(rows[::-1], .8, 1) == strengths[::-1]
+
+
+def test_dense_book_limits_overdraw_at_same_pixel():
+    from stockwidget.mcp_depth import DepthLevel
+    from stockwidget.ui.depth_layout import depth_line_opacities
+
+    rows = [(10 + i / 100, DepthLevel("ask", 10 + i / 100, i + 1)) for i in range(80)]
+    strengths = depth_line_opacities(rows, .8, 1)
+    assert strengths[-1] == 1
+    assert min(strengths) > 0
+    assert sum(strengths[:-1]) <= .81

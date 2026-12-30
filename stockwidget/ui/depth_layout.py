@@ -1,6 +1,7 @@
 """Place every received book level on an independent, ordered depth axis."""
 
 import math
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 
 from ..mcp_depth import DepthLevel
@@ -72,3 +73,26 @@ def depth_rows(levels, top: float, bottom: float, *, center_gap: float = 0.0):
             y = (near + far) / 2 if len(side) == 1 else near + (far - near) * index / (len(side) - 1)
             rows.append((y, level))
     return rows
+
+
+def depth_line_opacities(rows, line_width: float, pixel_ratio: float):
+    """Keep prominent strokes distinct without merging or moving price levels."""
+    gap = line_width + 1.5 / pixel_ratio
+    opacity = [1.0] * len(rows)
+    # Treat the two sides independently so the best bid cannot mute the best ask.
+    for side in ("bid", "ask"):
+        indices = sorted((i for i, (_, level) in enumerate(rows) if level.side == side),
+                         key=lambda i: rows[i][0])
+        positions = [rows[i][0] for i in indices]
+        for i in sorted(indices, key=lambda i: rows[i][1].volume, reverse=True):
+            if opacity[i] < 1:
+                continue
+            y = rows[i][0]
+            start = bisect_right(positions, y - gap)
+            stop = bisect_left(positions, y + gap)
+            # Limit accumulated ink even when dozens of prices share a pixel.
+            faint = min(.25, .8 / max(1, stop - start - 1))
+            for j in indices[start:stop]:
+                if j != i:
+                    opacity[j] = min(opacity[j], faint)
+    return opacity

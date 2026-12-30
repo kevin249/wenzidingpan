@@ -15,7 +15,7 @@ from ..mcp_depth import depth_is_stale, depth_time_label
 from ..providers.base import Quote
 from ..symbols import classify
 from . import tdw_overlay
-from .depth_layout import DEPTH_SCALE_TOOLTIP, depth_volume_scale
+from .depth_layout import DEPTH_SCALE_TOOLTIP, depth_line_opacities, depth_volume_scale
 from .theme import (
     configured_text_color, direction_color, down_color, fmt_money, fmt_price,
     make_font, region_text_color, up_color, with_opacity,
@@ -522,23 +522,24 @@ class DockedBook(QWidget):
         }
         shades = {}
         markers = []
-        for level in levels:
+        rows = [(y(level.price), level) for level in levels]
+        line_width = self.config.depth_line_width
+        opacity = depth_line_opacities(rows, line_width, p.device().devicePixelRatioF())
+        for (line_y, level), strength in zip(rows, opacity):
             fraction = scale.fraction(level.volume)
             gray = volume_gray(fraction, dark)
-            line_y = y(level.price)
-            shade = gray, hues.get(level.side, -1)
+            shade = strength, gray, hues.get(level.side, -1)
             shades.setdefault(shade, []).append(QLineF(edge, line_y, edge + extent * fraction, line_y))
             if scale.is_compressed(level.volume):
                 markers.append(QPointF(edge + extent * scale.knee_fraction, line_y))
-        line_width = self.config.depth_line_width
-        for gray, hue in sorted(shades, reverse=True):
+        for strength, gray, hue in sorted(shades, key=lambda key: (key[0], -key[1])):
             if hue < 0:
                 color = QColor(gray, gray, gray)
             else:
                 color = QColor.fromHslF(hue, .82, .2 + .6 * gray / 255)
-            color.setAlphaF(self.config.theme4_depth_opacity)
+            color.setAlphaF(self.config.theme4_depth_opacity * strength)
             p.setPen(QPen(color, line_width, Qt.SolidLine, Qt.FlatCap))
-            p.drawLines(shades[gray, hue])
+            p.drawLines(shades[strength, gray, hue])
         if markers:
             ink = QColor("#fafafa" if dark else "#171717")
             ink.setAlphaF(self.config.theme4_depth_opacity)
