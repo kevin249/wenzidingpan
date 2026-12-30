@@ -22,7 +22,7 @@ from ..mcp_depth import DepthSnapshot, depth_is_stale, depth_time_label
 from . import tdw_overlay
 from .price_scale import PriceScale
 from .price_labels import draw_price_labels
-from .depth_layout import depth_rows
+from .depth_layout import DEPTH_SCALE_TOOLTIP, depth_rows, depth_volume_scale
 from .sizing import SizedWidget
 from .theme import display_color, with_opacity
 from .time_axis import average_points, SESSION_MINUTES, intraday_fraction, trading_minute
@@ -202,7 +202,7 @@ class Sparkline(SizedWidget):
             self._depth = snapshot
             if snapshot is not None:
                 self._depth_clock.start()
-                self.setToolTip(f"L2 {depth_time_label(snapshot)}\n{snapshot.reason}")
+                self.setToolTip(f"L2 {depth_time_label(snapshot)}\n{snapshot.reason}\n{DEPTH_SCALE_TOOLTIP}")
             else:
                 self._depth_clock.stop()
                 self.setToolTip("")
@@ -434,7 +434,7 @@ class Sparkline(SizedWidget):
         else:
             rows = depth_rows(snapshot.levels, pad, height - pad, center_gap=.5)
 
-        maximum = max((level.volume for _, level in rows), default=0)
+        scale = depth_volume_scale(level for _, level in rows)
         max_width = max(0.0, min(profile_width, width))
         if max_width <= 0:
             return
@@ -443,12 +443,11 @@ class Sparkline(SizedWidget):
             painter.save()
             painter.setClipRect(QRectF(max(0, right - max_width), 0, max_width + 1, height), Qt.IntersectClip)
             painter.setRenderHint(QPainter.Antialiasing, True)
-            # Each visible price keeps its own Y and a common linear width scale.
-            pixels_per_unit = max_width / maximum
+            # Each visible price keeps its own Y and shares one adaptive scale.
             for y, level in sorted(rows, key=lambda item: (
                     (item[1].side, item[1].price) in self._changed_depth_keys,
                     -item[1].volume)):
-                bar_width = pixels_per_unit * level.volume
+                bar_width = max_width * scale.fraction(level.volume)
                 red_side = "ask" if self._card_style and self._book_scheme == "us" else "bid"
                 changed = (level.side, level.price) in self._changed_depth_keys
                 color = self._paint_color(DEPTH_BID_COLOR if level.side == red_side else DEPTH_ASK_COLOR,
