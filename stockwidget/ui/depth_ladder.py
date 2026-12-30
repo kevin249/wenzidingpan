@@ -52,7 +52,7 @@ from .theme import region_text_color
 from . import tdw_overlay
 from .price_scale import PriceScale
 from .price_labels import draw_price_labels
-from .depth_layout import DEPTH_SCALE_TOOLTIP, depth_rows, depth_volume_scale
+from .depth_layout import DEPTH_SCALE_TOOLTIP, depth_line_opacities, depth_rows, depth_volume_scale
 from .sizing import SizedWidget
 from .sparkline import ANNOTATION_COLOR
 from .sparkline import BUY_COLOR as BS_BUY_COLOR
@@ -583,9 +583,11 @@ class DepthLadder(SizedWidget):
         bid_color, ask_color = book_colors(self._config)
         painter.save()
         painter.setRenderHint(QPainter.Antialiasing, True)
-        for y, level in sorted(rows, key=lambda item: item[1].volume, reverse=True):
+        opacity = depth_line_opacities(rows, self._config.depth_line_width, painter.device().devicePixelRatioF())
+        for (y, level), strength in sorted(zip(rows, opacity), key=lambda item: (item[1], -item[0][1].volume)):
             length = max(1.0, span * scale.fraction(level.volume))
             color = self._paint_color(bid_color if level.side == "bid" else ask_color, DEPTH_ALPHA)
+            color.setAlphaF(color.alphaF() * strength)
             painter.setPen(QPen(color, self._config.depth_line_width, Qt.SolidLine, Qt.FlatCap))
             edge = layout.axis_x + length if layout.mirror else layout.axis_x - length
             painter.drawLine(QPointF(layout.axis_x, y), QPointF(edge, y))

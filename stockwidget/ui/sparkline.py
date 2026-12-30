@@ -22,7 +22,7 @@ from ..mcp_depth import DepthSnapshot, depth_is_stale, depth_time_label
 from . import tdw_overlay
 from .price_scale import PriceScale
 from .price_labels import draw_price_labels
-from .depth_layout import DEPTH_SCALE_TOOLTIP, depth_rows, depth_volume_scale
+from .depth_layout import DEPTH_SCALE_TOOLTIP, depth_line_opacities, depth_rows, depth_volume_scale
 from .sizing import SizedWidget
 from .theme import display_color, with_opacity
 from .time_axis import average_points, SESSION_MINUTES, intraday_fraction, trading_minute
@@ -443,15 +443,20 @@ class Sparkline(SizedWidget):
             painter.save()
             painter.setClipRect(QRectF(max(0, right - max_width), 0, max_width + 1, height), Qt.IntersectClip)
             painter.setRenderHint(QPainter.Antialiasing, True)
-            # Each visible price keeps its own Y and shares one adaptive scale.
-            for y, level in sorted(rows, key=lambda item: (
-                    (item[1].side, item[1].price) in self._changed_depth_keys,
-                    -item[1].volume)):
+            opacity = depth_line_opacities(rows, self._depth_line_width, painter.device().devicePixelRatioF())
+
+            def paint_order(item):
+                (_, level), strength = item
+                changed = (level.side, level.price) in self._changed_depth_keys
+                return strength, changed, -level.volume
+
+            for (y, level), strength in sorted(zip(rows, opacity), key=paint_order):
                 bar_width = max_width * scale.fraction(level.volume)
                 red_side = "ask" if self._card_style and self._book_scheme == "us" else "bid"
                 changed = (level.side, level.price) in self._changed_depth_keys
                 color = self._paint_color(DEPTH_BID_COLOR if level.side == red_side else DEPTH_ASK_COLOR,
                                           255 if changed or self._grayscale else 215)
+                color.setAlphaF(color.alphaF() * strength)
                 painter.setPen(QPen(color, max(self._depth_line_width, 1.25) if changed else
                                     self._depth_line_width, Qt.SolidLine, Qt.FlatCap))
                 painter.drawLine(QPointF(right - bar_width, y), QPointF(right, y))
