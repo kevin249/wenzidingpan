@@ -455,6 +455,11 @@ class Sparkline(SizedWidget):
                 painter.setPen(QPen(color, max(self._depth_line_width, 1.25) if changed else
                                     self._depth_line_width, Qt.SolidLine, Qt.FlatCap))
                 painter.drawLine(QPointF(right - bar_width, y), QPointF(right, y))
+                if scale.is_compressed(level.volume):
+                    # The dot marks the boundary between the real proportional
+                    # length and the compressed tail, without adding another bar.
+                    painter.setPen(QPen(self._text_color(ANNOTATION_COLOR), 2.0, Qt.SolidLine, Qt.RoundCap))
+                    painter.drawPoint(QPointF(right - max_width * scale.knee_fraction, y))
 
             if not self._card_style and {level.side for _, level in rows} == {"ask", "bid"}:
                 mid = height / 2

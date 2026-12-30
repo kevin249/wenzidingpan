@@ -774,7 +774,7 @@ def test_depth_age_timer_invalidates_a_frozen_frame_without_quote_updates(app, m
     chart.close()
 
 
-def test_theme3_book_uses_one_adaptive_scale_for_extreme_orders(app, monkeypatch):
+def test_theme3_book_keeps_ordinary_volume_ratios_with_extreme_order(app, monkeypatch):
     from PySide6.QtGui import QPainter
     chart = Sparkline()
     chart.set_card_style(True)
@@ -795,10 +795,9 @@ def test_theme3_book_uses_one_adaptive_scale_for_extreme_orders(app, monkeypatch
         limit = chart._book_width(400, span)
         with QPainter(image) as painter:
             chart._draw_depth(painter, 400, 200, None, limit)
-        reference = 25.0  # lower median 100 / 4
-        assert widths == pytest.approx([span * .5 * math.log1p(v / reference) / math.log1p(100000 / reference)
-                                        for v in (100000, 1000, 100, 1)])
-        assert widths[2] > span * .09  # ten-thousandth-scale order stays visible
+        assert widths == pytest.approx([span * .5 * f for f in (1, .75, .075, .00075)])
+        assert widths[1] / widths[2] == pytest.approx(10)
+        assert widths[2] / widths[3] == pytest.approx(100)
         assert widths[0] > widths[1] > widths[2] > widths[3] > 0
         assert max(widths) <= span * .5
     chart.close()
@@ -835,7 +834,7 @@ def test_theme3_marks_live_book_changes_without_stretching_bars(app, monkeypatch
     assert any(len(s) == 8 and s[2] == ':' and s[5] == ':' for s in captions)
     assert not any('L2 ' in s or '窗内' in s or '变2档' in s for s in captions)
     assert len(changed_widths) == len(original_widths) == 1
-    assert changed_widths[0] / original_widths[0] == pytest.approx(math.log1p(4) / math.log1p(3000))
+    assert changed_widths[0] / original_widths[0] == pytest.approx(.75)
     chart.close()
 
 

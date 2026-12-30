@@ -27,28 +27,43 @@ def book(volumes):
 
 
 def test_scale_is_linear_for_ordinary_books_and_empty_safe():
-    scale = depth_volume_scale(book([10, 20, 30, 100]))
-    assert scale.strength == 0
-    assert [scale.fraction(v) for v in (10, 20, 30, 100)] == pytest.approx([.1, .2, .3, 1])
+    scale = depth_volume_scale(book([10, 20, 30, 90]))
+    assert scale.knee == scale.maximum
+    assert [scale.fraction(v) for v in (10, 20, 30, 90)] == pytest.approx([1/9, 2/9, 3/9, 1])
     assert depth_volume_scale([]).fraction(1) == 0
     assert depth_volume_scale(book([0, float("nan"), -1])).fraction(1) == 0
     assert depth_volume_scale(book([5])).fraction(5) == 1
 
 
-def test_tail_compression_preserves_order_and_varies_continuously():
-    for max_volume in (1000, 1001, 2000, 3999, 4000, 4001, 100000):
+def test_tail_compression_preserves_exact_ordinary_ratios_and_is_continuous():
+    for max_volume in (1500, 1501, 3000, 4999, 5000, 5001, 100000):
         levels = book([1, 100, 500, max_volume])
         scale = depth_volume_scale(levels)
         fractions = [scale.fraction(level.volume) for level in levels]
         assert 0 < fractions[0] < fractions[1] < fractions[2] < fractions[3] == 1
+        assert fractions[1] / fractions[0] == pytest.approx(100)
+        assert fractions[2] / fractions[1] == pytest.approx(5)
+        if max_volume > 1500:
+            assert scale.is_compressed(max_volume)
+            assert not scale.is_compressed(500)
+    assert abs(depth_volume_scale(book([100, 300])).fraction(100) -
+               depth_volume_scale(book([100, 300.01])).fraction(100)) < .001
     assert abs(depth_volume_scale(book([100, 1000])).fraction(100) -
                depth_volume_scale(book([100, 1000.01])).fraction(100)) < .001
-    assert abs(depth_volume_scale(book([100, 4000])).fraction(100) -
-               depth_volume_scale(book([100, 4000.01])).fraction(100)) < .001
-    # Lower median works for a single outlier even with only two levels.
     extreme = depth_volume_scale(book([4, 3000]))
-    assert extreme.strength == 1
-    assert extreme.fraction(4) > .15
+    assert extreme.is_compressed(3000)
+    assert extreme.fraction(4) == pytest.approx(.75)
+
+
+def test_dense_book_uses_p99_and_preserves_ordinary_ratios():
+    levels = book([i + 1 for i in range(1599)] + [10000, 50000, 100000])
+    scale = depth_volume_scale(levels)
+    assert scale.knee == 1586
+    assert sum(scale.is_compressed(level.volume) for level in levels) == len(levels) // 100
+    assert scale.fraction(500) / scale.fraction(100) == pytest.approx(5)
+    assert scale.fraction(10000) < scale.fraction(50000) < scale.fraction(100000) == 1
+    assert not scale.is_compressed(1000)
+    assert scale.is_compressed(10000)
 
 
 @pytest.mark.parametrize("theme", ["theme1", "theme2-left", "theme2-right", "theme3", "theme4-left", "theme4-right"])
@@ -60,6 +75,9 @@ def test_extreme_order_does_not_hide_other_levels(app, monkeypatch, theme):
     strokes = []
     original = QPainter.drawLine
     original_many = QPainter.drawLines
+    original_point = QPainter.drawPoint
+    original_points = QPainter.drawPoints
+    marks = []
 
     def record(painter, *args):
         if len(args) == 2 and painter.pen().capStyle() == Qt.FlatCap and painter.pen().style() == Qt.SolidLine:
@@ -71,8 +89,18 @@ def test_extreme_order_does_not_hide_other_levels(app, monkeypatch, theme):
         strokes.extend((line.y1(), line.length()) for line in lines)
         return original_many(painter, lines)
 
+    def record_point(painter, point):
+        marks.append((point.x(), point.y()))
+        return original_point(painter, point)
+
+    def record_points(painter, points):
+        marks.extend((point.x(), point.y()) for point in points)
+        return original_points(painter, points)
+
     monkeypatch.setattr(QPainter, "drawLine", record)
     monkeypatch.setattr(QPainter, "drawLines", record_many)
+    monkeypatch.setattr(QPainter, "drawPoint", record_point)
+    monkeypatch.setattr(QPainter, "drawPoints", record_points)
     with QPainter(image) as painter:
         if theme.startswith("theme2"):
             widget = DepthLadder()
@@ -99,12 +127,14 @@ def test_extreme_order_does_not_hide_other_levels(app, monkeypatch, theme):
     widths = sorted(length for _, length in strokes)
     assert len(widths) == 4
     assert len({y for y, _ in strokes}) == 4
-    expected = [span * math.log1p(v / 25) / math.log1p(100000 / 25) for v in (1, 100, 1000, 100000)]
+    expected = [span * f for f in (.00075, .075, .75, 1)]
     if theme.startswith("theme2"):
         expected = [max(1, v) for v in expected]
     assert widths == pytest.approx(expected)
-    assert widths[1] > span * .15
-    assert widths[2] > span * .4
+    assert widths[2] / widths[1] == pytest.approx(10)
+    assert widths[1] > span * .07
+    assert len(marks) == 1
+    assert marks[0][1] in {y for y, length in strokes if length == pytest.approx(span)}
     assert max(widths) == pytest.approx(span)
     assert tuple(level.volume for level in snapshot.levels) == (1, 100, 1000, 100000)
     widget.close()

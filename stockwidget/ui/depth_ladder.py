@@ -589,6 +589,10 @@ class DepthLadder(SizedWidget):
             painter.setPen(QPen(color, self._config.depth_line_width, Qt.SolidLine, Qt.FlatCap))
             edge = layout.axis_x + length if layout.mirror else layout.axis_x - length
             painter.drawLine(QPointF(layout.axis_x, y), QPointF(edge, y))
+            if scale.is_compressed(level.volume):
+                marker = span * scale.knee_fraction * (1 if layout.mirror else -1)
+                painter.setPen(QPen(self._text_color(ANNOTATION_COLOR), 2.0, Qt.SolidLine, Qt.RoundCap))
+                painter.drawPoint(QPointF(layout.axis_x + marker, y))
         painter.restore()
 
     # ------------------------------------------------------------ 绘制：价格与虚线
