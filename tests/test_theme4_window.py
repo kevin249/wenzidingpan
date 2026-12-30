@@ -293,14 +293,14 @@ def test_two_stocks_do_not_stretch_apart_in_a_tall_dock(tmp_path, monkeypatch):
         "dark_trade_font_size": 12, "chart_label_font_size": 12,
     })
     panel.configure(config, {})
-    assert panel.preferred_height() == 188
+    assert panel.preferred_height() == 174
     drawn = []
     monkeypatch.setattr(panel, "_paint_stock", lambda p, s, h, tdw_height: drawn.append((s, p.transform().dy(), h)))
     panel.resize(316, 480)
     panel.show()
     try:
         panel.grab()
-        assert drawn[-2:] == [(symbols[0], 0, 94), (symbols[1], 94, 94)]
+        assert drawn[-2:] == [(symbols[0], 0, 87), (symbols[1], 87, 87)]
         QTest.mouseClick(panel, Qt.LeftButton, pos=QPoint(55, 140))
         assert panel.expanded == {symbols[1]}
         QTest.mouseClick(panel, Qt.LeftButton, pos=QPoint(55, 300))
@@ -365,7 +365,8 @@ def test_two_percent_book_uses_only_in_band_levels(tmp_path, monkeypatch):
     panel.grab()
     volumes, positions = seen[-1]
     assert volumes == [30, 150, 50]
-    assert positions[0] == panel.height() - 42 and positions[-1] == 42
+    assert positions[-1] == config.stock_price_font_size + 2
+    assert positions[0] == panel.height() - positions[-1]
     panel.set_snapshot(Snapshot("mock", [Quote("600000", "示例", 110.0)]))
     seen.clear()
     panel.grab()
@@ -739,10 +740,12 @@ def test_white_background_book_still_has_shaded_volume(tmp_path):
     painter = QPainter(canvas)
     painter.drawPixmap(0, 0, layer)
     painter.end()
-    dark = min(canvas.pixelColor(24, y).lightness() for y in range(131, 135))
-    pale = min(canvas.pixelColor(24, y).lightness() for y in range(54, 58))
+    center = panel.height() // 2
+    delta = round((center - panel._plot_margin(panel.height())) * .75)
+    dark = min(canvas.pixelColor(24, center + delta + dy).lightness() for dy in (-1, 0, 1))
+    pale = min(canvas.pixelColor(24, center - delta + dy).lightness() for dy in (-1, 0, 1))
     assert dark < pale < 190
-    assert canvas.pixelColor(180, 90) == QColor("white")
+    assert canvas.pixelColor(180, center + 6) == QColor("white")
     panel.close()
 
 
@@ -811,3 +814,43 @@ def test_gray_order_and_rounded_references(dark):
     assert volume_gray(0, dark) > volume_gray(.5, dark) > volume_gray(1, dark)
     assert reference_prices(398.72) == (402.71, 394.73)
     assert reference_prices(10.50) == (10.61, 10.40)
+
+
+def test_theme4_keeps_closing_distribution_until_new_book_or_next_session(tmp_path, monkeypatch):
+    from datetime import datetime
+    from stockwidget import mcp_depth
+
+    app = QApplication.instance() or QApplication([])
+    cfg = Store(tmp_path / "config.json").update({"display_theme": "theme4", "symbols": ["603986"]})
+    window = TickerWindow(cfg)
+    close = datetime.fromisoformat("2026-11-09T15:00:00+08:00").timestamp()
+    monkeypatch.setattr(mcp_depth.time, "time", lambda: close + 3600)
+    full = DepthSnapshot("603986", (DepthLevel("bid", 100, 100),), available=True,
+                         full_depth=True, depth_mode=DEPTH_FULL, source_at="2026-11-09T14:59:58+08:00")
+    missing = DepthSnapshot("603986", received_at=close + 3600, reason="timeout")
+    thin = replace(full, full_depth=False, depth_mode=mcp_depth.DEPTH_FIVE,
+                   source_at="2026-11-09T15:05:00+08:00")
+    try:
+        window.update_snapshot(Snapshot("mock", [Quote("603986", "兆易创新", 100)]), "")
+        window.show()
+        app.processEvents()
+        panel = window.docked_book
+        window.update_depth(full)
+        first = panel.grab().toImage()
+        for late in (missing, thin, replace(full, source_at="2026-11-08T15:00:00+08:00")):
+            window.update_depth(late)
+            assert panel.grab().toImage() == first
+            assert panel._receipts["603986"] == (full, True)
+        updated = replace(full, source_at="2026-11-09T15:01:00+08:00")
+        window.update_depth(updated)
+        panel.grab()
+        assert panel._receipts["603986"] == (updated, True)
+        monkeypatch.setattr(mcp_depth.time, "time", lambda: close + 19 * 3600)
+        panel._expire()
+        panel.grab()
+        assert panel._receipts["603986"] == (updated, False)
+        window.update_depth(thin)
+        assert panel.depths["603986"] is thin
+    finally:
+        window.close()
+        app.processEvents()
