@@ -1,4 +1,4 @@
-"""L2 line lengths preserve volume ratios across the entire visible book."""
+"""Check L2 linear lengths and the overflow indicator for an isolated chart outlier."""
 import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QApplication
 
 from stockwidget.config import Config
 from stockwidget.mcp_depth import DepthLevel, DepthSnapshot
-from stockwidget.ui.depth_layout import depth_volume_scale
+from stockwidget.ui.depth_layout import depth_volume_scale, intraday_depth_scale
 from stockwidget.ui.depth_ladder import DepthLadder
 from stockwidget.ui.docked_book import DockedBook
 from stockwidget.ui.sparkline import Sparkline
@@ -116,3 +116,51 @@ def test_all_themes_draw_exact_ratios_without_compression_markers(app, monkeypat
     assert max(widths) == pytest.approx(span)
     assert tuple(level.volume for level in snapshot.levels) == (1, 100, 1000, 100000)
     widget.close()
+
+
+@pytest.mark.parametrize("peak", [2639, 100000])
+def test_single_outlier_cannot_shrink_the_other_chart_lines(peak):
+    levels = book([peak, 417, 532, 131] + [5] * 16)
+    scale = intraday_depth_scale(reversed(levels))
+    assert scale.fraction(peak) > 1
+    assert scale.fraction(532) == pytest.approx(.8)
+    assert scale.fraction(417) / scale.fraction(131) == pytest.approx(417 / 131)
+    assert depth_volume_scale(levels).maximum == peak  # independent ladders are unchanged
+
+
+@pytest.mark.parametrize("volumes", [
+    [2639, 532] + [1] * 17,  # shallow book
+    [299, 100] + [1] * 18,  # no dominant level
+    [2639, 2639] + [1] * 50,  # two genuinely large orders
+    [2639, 532, float("nan"), 0, -1] + [1] * 17,
+])
+def test_ordinary_chart_books_keep_the_full_linear_scale(volumes):
+    assert intraday_depth_scale(book(volumes)).maximum == volumes[0]
+
+
+@pytest.mark.parametrize("ratio", [1, 1.5, 2])
+def test_intraday_overflow_dashes_only_on_the_distant_order(app, ratio):
+    chart = Sparkline()
+    chart.set_card_style(True)
+    chart.set_display_options(depth_line_width=1)
+    levels = (DepthLevel("bid", 190, 2639), DepthLevel("bid", 192, 417),
+              DepthLevel("ask", 196, 532), DepthLevel("ask", 210, 100000),
+              *(DepthLevel("ask", 193 + i / 100, 5) for i in range(17)))
+    chart.set_depth(DepthSnapshot("603986", levels, available=True))
+    image = QImage(int(240 * ratio), int(200 * ratio), QImage.Format_ARGB32_Premultiplied)
+    image.setDevicePixelRatio(ratio)
+    image.fill(Qt.transparent)
+    with QPainter(image) as painter:
+        chart._draw_depth(painter, 240, 200, lambda price: 180.5 - (price - 190) * 25, 200)
+
+    def visible(x, y):
+        return image.pixelColor(int(x * ratio), int(y * ratio)).alpha() > 0
+
+    # The clipped line retains its price, two gaps at the tip and a solid body.
+    assert [visible(x, 180.5) for x in (40, 43, 46, 49, 52, 238)] == [True, False, True, False, True, True]
+    assert not visible(37, 180.5)
+    # 532 lots span 160 px, 417 lots span 125.4 px. The off-screen order has no effect.
+    assert not visible(78, 30.5) and visible(79, 30.5)
+    assert all(visible(x, 30.5) for x in range(80, 238))
+    assert not visible(112, 130.5) and visible(114, 130.5)
+    chart.close()

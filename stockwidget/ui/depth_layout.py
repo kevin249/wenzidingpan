@@ -3,6 +3,7 @@
 import math
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
+from heapq import nlargest
 
 from ..mcp_depth import DepthLevel
 
@@ -26,6 +27,21 @@ def depth_volume_scale(levels) -> DepthVolumeScale:
     maximum = max((level.volume for level in levels
                    if math.isfinite(level.volume) and level.volume > 0), default=0.0)
     return DepthVolumeScale(maximum)
+
+
+def intraday_depth_scale(levels) -> DepthVolumeScale:
+    """Keep a single outsized order from setting the width of a deep chart."""
+    volumes = [level.volume for level in levels
+               if math.isfinite(level.volume) and level.volume > 0]
+    if len(volumes) < 20:
+        return DepthVolumeScale(max(volumes, default=0.0))
+
+    largest, second = nlargest(2, volumes)
+    # Leave 20% of the span between the runner-up and an overflowing line.
+    # All other levels share one linear unit, even if the outlier grows.
+    if largest >= 3 * second:
+        return DepthVolumeScale(second * 1.25)
+    return DepthVolumeScale(largest)
 
 
 def depth_rows(levels, top: float, bottom: float, *, center_gap: float = 0.0):
