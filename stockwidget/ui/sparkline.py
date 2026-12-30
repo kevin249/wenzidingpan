@@ -22,7 +22,7 @@ from ..mcp_depth import DepthSnapshot, depth_is_stale, depth_time_label
 from . import tdw_overlay
 from .price_scale import PriceScale
 from .price_labels import draw_price_labels
-from .depth_layout import DEPTH_SCALE_TOOLTIP, depth_rows, depth_volume_scale
+from .depth_layout import depth_rows, intraday_depth_scale
 from .sizing import SizedWidget
 from .theme import display_color, with_opacity
 from .time_axis import average_points, SESSION_MINUTES, intraday_fraction, trading_minute
@@ -34,6 +34,7 @@ SELL_COLOR = QColor(59, 130, 246)
 DEPTH_BID_COLOR = QColor("#d94a55")
 DEPTH_ASK_COLOR = QColor("#428f4e")
 DEPTH_LAYER_OPACITY = .60
+DEPTH_LINE_HINT = "买卖挂单共用线性比例。左端有虚线的超大单已超出显示宽度，实际挂单量未变。"
 TRADED_VOLUME_COLOR = QColor(148, 163, 184)
 OPEN_LINE_COLOR = QColor(245, 158, 11)
 ANNOTATION_COLOR = QColor(185, 190, 202)  # 「成交量 / 十档」这类小字标注
@@ -194,7 +195,7 @@ class Sparkline(SizedWidget):
             self._depth = snapshot
             if snapshot is not None:
                 self._depth_clock.start()
-                self.setToolTip(f"L2 {depth_time_label(snapshot)}\n{snapshot.reason}\n{DEPTH_SCALE_TOOLTIP}")
+                self.setToolTip(f"L2 {depth_time_label(snapshot)}\n{snapshot.reason}\n{DEPTH_LINE_HINT}")
             else:
                 self._depth_clock.stop()
                 self.setToolTip("")
@@ -396,7 +397,7 @@ class Sparkline(SizedWidget):
         # 在独立透明层上逐价绘制，整层只混合一次。密集价位即使
         # 落入同一像素也不会遮住分时，刷新时线宽与颜色保持不变。
         right = float(width - 1)
-        scale = depth_volume_scale(level for _, level in rows)
+        scale = intraday_depth_scale(level for _, level in rows)
         ratio = painter.device().devicePixelRatioF()
         left = math.floor(max(0, right - max_width) * ratio) / ratio
         layer = QImage(math.ceil((width - left) * ratio), math.ceil(height * ratio),
@@ -410,8 +411,15 @@ class Sparkline(SizedWidget):
             strokes.translate(-left, 0)
             strokes.setRenderHint(QPainter.Antialiasing)
             for y, level in sorted(rows, key=lambda item: item[1].volume, reverse=True):
-                bar_width = max_width * scale.fraction(level.volume)
-                strokes.setPen(red if level.side == red_side else green)
+                fraction = scale.fraction(level.volume)
+                bar_width = max_width * min(1.0, fraction)
+                pen = red if level.side == red_side else green
+                if fraction > 1:
+                    # Two gaps at the outer tip signal clipping without moving the price.
+                    pen = QPen(pen)
+                    unit = min(3.0, bar_width / 8) / pen.widthF()
+                    pen.setDashPattern([unit, unit, unit, unit, bar_width / pen.widthF(), unit])
+                strokes.setPen(pen)
                 strokes.drawLine(QPointF(right - bar_width, y), QPointF(right, y))
         painter.save()
         painter.setOpacity(painter.opacity() * DEPTH_LAYER_OPACITY)
